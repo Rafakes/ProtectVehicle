@@ -29,6 +29,47 @@ local FONT_HGT_SMALL = getTextManager():getFontHeight(UIFont.NewSmall)
 local PAD_TOP = FONT_HGT_SMALL + 1
 
 -- ============================================================
+-- Medidas
+--
+-- A janela e as caixas saem do mesmo calculo. Filhos de ISUIElement nao sao
+-- recortados pelo pai: o que passa da altura da caixa continua sendo
+-- desenhado e acaba escondido atras da caixa seguinte, que e pintada depois.
+-- Por isso cada altura aqui soma TUDO que vai dentro, inclusive a faixa do
+-- titulo (headerH), que o getInnerRect desconta.
+-- ============================================================
+local LIST_ROWS = 3   -- linhas de aluguel visiveis sem apertar a janela
+
+local function layoutMetrics()
+    local m = PV.UI.Theme.metrics
+    local L = {}
+
+    L.pad       = m.pad
+    L.gap       = m.gap
+    L.headerH   = m.headerH
+    L.rowH      = FONT_HGT_SMALL + 6
+    L.btnH      = math.floor(26 * m.scale)
+    if L.btnH < 22 then L.btnH = 22 end
+    L.headlineH = math.floor(28 * m.scale)
+    local medH = getTextManager():getFontHeight(UIFont.Medium) + 4
+    if L.headlineH < medH then L.headlineH = medH end
+    L.btnGap    = 4
+    L.lineH     = L.btnH + 6
+
+    -- 1. Seu limite: manchete + 4 linhas
+    L.limitH = L.headerH + L.pad + L.headlineH + (L.rowH * 4) + L.pad
+    -- 2. Alugar: 2 botoes + nota
+    L.buyH   = L.headerH + L.pad + (L.btnH * 2) + L.btnGap + L.gap + L.rowH + L.pad
+    -- 3. Meus alugueis: altura desejada; a real sai do que sobrar na janela
+    L.listH  = L.headerH + L.pad + (L.lineH * LIST_ROWS) + L.pad
+
+    L.contentY = PAD_TOP + L.pad
+    L.footH    = L.rowH
+    L.totalH   = L.contentY + L.limitH + L.gap + L.buyH + L.gap + L.listH + L.gap + L.footH + L.pad
+
+    return L
+end
+
+-- ============================================================
 -- Formatacao
 -- ============================================================
 local function fmtPoints(v)
@@ -80,38 +121,40 @@ function PV.UI.SlotsWindow:buildLayout()
     local theme = PV.UI.Theme
     local c = theme.colors
     local m = theme.metrics
+    local L = layoutMetrics()
 
-    local PAD = m.pad
-    local GAP = m.gap
-    local rowH = FONT_HGT_SMALL + 6
-    local btnH = math.floor(26 * m.scale)
-    if btnH < 22 then btnH = 22 end
+    local PAD = L.pad
+    local GAP = L.gap
+    local rowH = L.rowH
+    local btnH = L.btnH
 
     self.rowH = rowH
     self.btnH = btnH
+    self.lineH = L.lineH
 
-    local contentY = PAD_TOP + PAD
+    local contentY = L.contentY
     local cardW = self.width - (PAD * 2)
     local x = PAD
 
     -- ========================================================
     -- 1. Seu limite
     -- ========================================================
-    local limitH = PAD + math.floor(28 * m.scale) + (rowH * 4) + PAD
+    local limitH = L.limitH
     self.cardLimit = PV.UI.CardPanel:new(x, contentY, cardW, limitH,
         getText("UI_PV_Slots_SectionLimit"))
     self.cardLimit:initialise(); self.cardLimit:instantiate()
     self:addChild(self.cardLimit)
 
     local lx, ly, lw, _lh = self.cardLimit:getInnerRect()
+    self.limitTextW = lw
 
-    self.lblHeadline = ISLabel:new(lx, ly, math.floor(28 * m.scale), "",
+    self.lblHeadline = ISLabel:new(lx, ly, L.headlineH, "",
         c.text.r, c.text.g, c.text.b, 1, UIFont.Medium, true)
     self.lblHeadline:initialise(); self.lblHeadline:instantiate()
     self.cardLimit:addChild(self.lblHeadline)
 
     local function addLine(i, font)
-        local lbl = ISLabel:new(lx, ly + math.floor(28 * m.scale) + (rowH * i), rowH, "",
+        local lbl = ISLabel:new(lx, ly + L.headlineH + (rowH * i), rowH, "",
             c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, font or UIFont.NewSmall, true)
         lbl:initialise(); lbl:instantiate()
         self.cardLimit:addChild(lbl)
@@ -129,7 +172,7 @@ function PV.UI.SlotsWindow:buildLayout()
     -- 2. Alugar
     -- ========================================================
     local buyY = contentY + limitH + GAP
-    local buyH = PAD + (btnH * 2) + GAP + rowH + PAD
+    local buyH = L.buyH
     self.cardBuy = PV.UI.CardPanel:new(x, buyY, cardW, buyH,
         getText("UI_PV_Slots_SectionRent"))
     self.cardBuy:initialise(); self.cardBuy:instantiate()
@@ -141,7 +184,7 @@ function PV.UI.SlotsWindow:buildLayout()
     self.buyButtons = {}
     self.buyLabels = {}
     for i = 1, 2 do
-        local yy = by + ((i - 1) * (btnH + 4))
+        local yy = by + ((i - 1) * (btnH + L.btnGap))
         local btn = ISButton:new(bx, yy, buyBtnW, btnH, "", self, self.onRentClick)
         btn.internal = "pack" .. i
         btn.pvPack = i
@@ -157,8 +200,10 @@ function PV.UI.SlotsWindow:buildLayout()
         self.cardBuy:addChild(lbl)
         self.buyLabels[i] = lbl
     end
+    self.buyLabelW = bw - buyBtnW - GAP
+    self.buyNoteW = bw
 
-    self.lblBuyNote = ISLabel:new(bx, by + (btnH * 2) + GAP, rowH, "",
+    self.lblBuyNote = ISLabel:new(bx, by + (btnH * 2) + L.btnGap + GAP, rowH, "",
         c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
     self.lblBuyNote:initialise(); self.lblBuyNote:instantiate()
     self.cardBuy:addChild(self.lblBuyNote)
@@ -168,6 +213,8 @@ function PV.UI.SlotsWindow:buildLayout()
     -- ========================================================
     local listY = buyY + buyH + GAP
     local listH = self.height - listY - PAD - rowH - GAP
+    local minListH = L.headerH + (PAD * 2)
+    if listH < minListH then listH = minListH end
     self.cardRentals = PV.UI.CardPanel:new(x, listY, cardW, listH,
         getText("UI_PV_Slots_SectionMine"))
     self.cardRentals:initialise(); self.cardRentals:instantiate()
@@ -221,28 +268,35 @@ function PV.UI.SlotsWindow:refreshAll()
     local total     = base + rented + grace
     local currency  = tostring(s.currency or "zPoints")
 
-    self.lblHeadline:setName(getText("UI_PV_Slots_Headline",
-        tostring(total), tostring(used)))
+    -- Nada aqui pode passar da largura da caixa: ISLabel nao recorta, o texto
+    -- que sobra sai por cima da borda.
+    local tw = self.limitTextW or self.width
+    local function fit(txt, w, font)
+        return PV.UI.TruncateText(txt, w or tw, font or UIFont.NewSmall)
+    end
+
+    self.lblHeadline:setName(fit(getText("UI_PV_Slots_Headline",
+        tostring(total), tostring(used)), tw, UIFont.Medium))
 
     -- Patamar ativo em destaque; o outro fica apagado.
     local isSup = (s.supporter == true)
     local on, off = c.accent, c.textMuted
 
-    self.lblTierBase:setName(getText("UI_PV_Slots_TierBase", tostring(s.tierBase or 0)))
+    self.lblTierBase:setName(fit(getText("UI_PV_Slots_TierBase", tostring(s.tierBase or 0))))
     tint(self.lblTierBase, isSup and off or on)
 
-    self.lblTierSupporter:setName(getText("UI_PV_Slots_TierSupporter", tostring(s.tierSupporter or 0)))
+    self.lblTierSupporter:setName(fit(getText("UI_PV_Slots_TierSupporter", tostring(s.tierSupporter or 0))))
     tint(self.lblTierSupporter, isSup and on or off)
 
-    self.lblRented:setName(getText("UI_PV_Slots_RentedLine",
-        tostring(rented), tostring(s.maxRented or 0)))
+    self.lblRented:setName(fit(getText("UI_PV_Slots_RentedLine",
+        tostring(rented), tostring(s.maxRented or 0))))
     tint(self.lblRented, c.textMuted)
 
     -- Aviso de carencia: e a unica coisa nesta janela que pode custar um
     -- veiculo ao jogador, entao vai em vermelho e com o prazo na frente.
     if grace > 0 then
-        self.lblGrace:setName(getText("UI_PV_Slots_GraceWarn",
-            remainingText(s.graceUntil)))
+        self.lblGrace:setName(fit(getText("UI_PV_Slots_GraceWarn",
+            remainingText(s.graceUntil))))
         tint(self.lblGrace, 0.95, 0.35, 0.35)
     else
         self.lblGrace:setName("")
@@ -256,8 +310,9 @@ function PV.UI.SlotsWindow:refreshAll()
         local btn, lbl = self.buyButtons[i], self.buyLabels[i]
         if p then
             btn:setTitle(getText("UI_PV_Slots_RentBtn", slotsText(p.slots)))
-            lbl:setName(getText("UI_PV_Slots_RentPrice",
-                fmtPoints(p.price) .. " " .. currency, tostring(s.days or 7)))
+            lbl:setName(fit(getText("UI_PV_Slots_RentPrice",
+                fmtPoints(p.price) .. " " .. currency, tostring(s.days or 7)),
+                self.buyLabelW))
             local fits = (rented + (tonumber(p.slots) or 0)) <= (tonumber(s.maxRented) or 0)
             local affords = (tonumber(s.balance) or 0) >= (tonumber(p.price) or 0)
             btn:setEnable(canRent and fits and affords)
@@ -270,7 +325,7 @@ function PV.UI.SlotsWindow:refreshAll()
     end
 
     if not canRent then
-        self.lblBuyNote:setName(getText("UI_PV_Slots_Unavailable"))
+        self.lblBuyNote:setName(fit(getText("UI_PV_Slots_Unavailable"), self.buyNoteW))
         tint(self.lblBuyNote, 0.95, 0.60, 0.35)
     else
         self.lblBuyNote:setName("")
@@ -313,9 +368,9 @@ function PV.UI.SlotsWindow:rebuildRentalRows()
         return
     end
 
-    local lineH = btnH + 6
+    local lineH = self.lineH or (btnH + 6)
     local maxRows = math.floor(box.height / lineH)
-    if maxRows < 1 then maxRows = 1 end
+    if maxRows < 0 then maxRows = 0 end
 
     local renewW = math.floor(84 * m.scale)
     local autoW  = math.floor(110 * m.scale)
@@ -326,6 +381,7 @@ function PV.UI.SlotsWindow:rebuildRentalRows()
 
         local txt = slotsText(r.slots) .. "  " .. getText("UI_PV_Slots_Dot") .. "  " ..
             remainingText(r.expires)
+        txt = PV.UI.TruncateText(txt, box.width - autoW - renewW - 16, UIFont.NewSmall)
         local lbl = ISLabel:new(0, y + math.floor((btnH - rowH) / 2), rowH, txt,
             c.text.r, c.text.g, c.text.b, 1, UIFont.NewSmall, true)
         track(lbl)
@@ -416,8 +472,18 @@ function PV.UI.OpenSlots()
         PV.UI.SlotsInstance:refreshAll()
     else
         local m = PV.UI.Theme.metrics
+        local L = layoutMetrics()
         local w = math.floor(520 * m.scale)
-        local h = math.floor(430 * m.scale)
+
+        -- A altura e a do conteudo, nao um numero fixo: com fonte grande as
+        -- caixas crescem e um 430 fixo cortaria as ultimas linhas.
+        local h = L.totalH
+
+        -- Nunca maior que a tela: janela que passa da borda esconde o rodape
+        -- e nao da para arrastar de volta. Quem encolhe e a lista de alugueis.
+        local maxH = math.floor(getCore():getScreenHeight() * 0.9)
+        if h > maxH then h = maxH end
+
         local x = math.floor((getCore():getScreenWidth() - w) / 2)
         local y = math.floor((getCore():getScreenHeight() - h) / 2)
 
