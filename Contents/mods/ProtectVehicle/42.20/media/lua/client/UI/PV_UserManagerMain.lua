@@ -1,50 +1,81 @@
 --[[
     ProtectVehicle - PV_UserManagerMain.lua
-    Player UI to list and manage their own claimed vehicles.
-    Features:
-      - Vehicle list + 3D preview
-      - Info panel (name, location, date, expiry)
-      - AllowList: add/remove players by username
-      - Per-player permission flags (via PermissionPanel)
-      - Public permission flags (via PermissionPanel, red button)
-      - Quick-allow presets available by right-clicking the player character in the world (PV_Client.lua)
-    Uses ISCollapsableWindow.
-    B42.14.x
-    
-    CHANGELOG (2026-02-21):
-      - FIXED: Increased Allowed Players vertical size for better visibility
-      - FIXED: Moved vehicle stats (Vehicle, Location, Claimed On, Expires In) below vehicle list
-      - ADDED: "Expires In" field to show vehicle claim expiration
-      - FIXED: Action buttons now properly fit within borders (reduced padding)
+    Janela do jogador: os veiculos que ele protegeu.
+      - lista + previa 3D
+      - dados do veiculo (nome, local, distancia, protegido em, expira em)
+      - liberados: por nome, por safehouse e por faccao (abas)
+      - permissoes publicas e por jogador (painel de permissoes)
+      - caixa de avisos e slots de protecao
+    Atalhos de liberacao rapida saem do clique direito no jogador (PV_Client.lua).
+
+    Visual: padrao do servidor (ver PV_UIStyle.lua). Os dados do veiculo e o
+    status de protecao sao desenhados no prerender dos cartoes (nada de ISLabel
+    com cor literal), e as abas dos liberados usam a barra de abas do kit.
+    B42.x
 --]]
 
 if not isClient() and isServer() then return end
 
+require "ISUI/ISScrollingListBox"
+require "ISUI/ISTextEntryBox"
+require "ISUI/ISModalDialog"
+require "ISUI/ISTextBox"
 require "UI/PV_UIShared"
 
 PV = PV or {}
 PV.UI = PV.UI or {}
 
-local FONT_HGT_SMALL = getTextManager():getFontHeight(UIFont.NewSmall)
-local PAD_TOP = FONT_HGT_SMALL + 1
-local UI_SCALE = (PV.getUIFontScale and PV.getUIFontScale()) or 1
-local USER_WINDOW_LAYOUT_VERSION = 4
+local S = PV.UI.S
+
+local USER_WINDOW_LAYOUT_VERSION = 5
+
+-- ============================================================
+-- Altura minima da janela
+--
+-- Os dois cartoes de cima tem a mesma altura, e cada um tem um piso proprio:
+-- o de veiculos precisa de 3 linhas de lista mais o rodape (status + os dois
+-- botoes), e o de dados precisa das 5 linhas mais o botao de renomear. Como a
+-- altura sai da fonte do jogador, o piso e calculado, nunca fixo em pixels.
+-- ============================================================
+local function userRowHeights()
+    local rowH   = S.rowH("body")
+    local metaH  = S.rowH("meta")
+    local smallB = S.snap(S.fontH.body + S.space.sm)
+    return rowH, metaH, smallB
+end
+
+local function userMinTopH(showHint)
+    local rowH, metaH, smallB = userRowHeights()
+    local statusH = rowH + metaH + (showHint and metaH or 0)
+    local footerH = statusH + S.space.xs + smallB
+    local vehiclesNeed = (rowH * 3) + S.space.sm + footerH
+    local statsNeed    = (rowH * 5) + S.space.sm + smallB
+    return PV.UI.CardPanel.heightFor(math.max(vehiclesNeed, statsNeed))
+end
+
+local function userMinHeight()
+    local topH = userMinTopH(true)
+    local actionH = PV.UI.CardPanel.heightFor(S.btnH, false)
+    return S.titleBarH() + (S.padWindow * 2) + (topH * 2) + actionH + (S.space.md * 2)
+end
 
 local function PV_getUserWindowDefaults(screenW, screenH)
     local compact = (screenW <= 1600 or screenH <= 900)
 
-    local width
-    local height
+    local width, height
     if compact then
-        width = math.min(math.floor(screenW * 0.70), math.floor(1040 * UI_SCALE))
-        height = math.min(math.floor(screenH * 0.66), math.floor(620 * UI_SCALE))
+        width  = math.min(math.floor(screenW * 0.70), math.floor(1040 * S.scale))
+        height = math.min(math.floor(screenH * 0.66), math.floor(640 * S.scale))
     else
-        width = math.min(math.floor(screenW * 0.66), math.floor(1160 * UI_SCALE))
-        height = math.min(math.floor(screenH * 0.64), math.floor(660 * UI_SCALE))
+        width  = math.min(math.floor(screenW * 0.66), math.floor(1160 * S.scale))
+        height = math.min(math.floor(screenH * 0.64), math.floor(680 * S.scale))
     end
 
-    width = math.max(math.floor(520 * UI_SCALE), width)
-    height = math.max(math.floor(440 * UI_SCALE), height)
+    width  = math.max(math.floor(560 * S.scale), width)
+    height = math.max(userMinHeight(), height)
+    -- Nunca maior que a tela, nem que o piso: com fonte grande o piso pode
+    -- passar do que a tela tem, e ai manda a tela.
+    if height > screenH - 20 then height = screenH - 20 end
 
     return {
         compact = compact,
@@ -56,22 +87,18 @@ local function PV_getUserWindowDefaults(screenW, screenH)
 end
 
 local function PV_getOwner(list)
-    -- list is an ISScrollingListBox, usually parented inside CardPanel.
-    -- Prefer explicit owner reference to avoid nil callbacks.
+    -- A lista fica dentro de um CardPanel; preferimos a referencia explicita
+    -- para o callback nunca cair em nil.
     return list.pvOwner
         or list.joypadParent
         or (list.parent and list.parent.parent)
         or list.parent
 end
 
+PV.UI.UserManagerMain = PV.UI.WindowBase:derive("PV.UI.UserManagerMain")
 
 -- ============================================================
--- Class definition
--- ============================================================
-PV.UI.UserManagerMain = ISCollapsableWindow:derive("PV.UI.UserManagerMain")
-
--- ============================================================
--- Vehicle list: mouse down
+-- Lista de veiculos: clique
 -- ============================================================
 function PV.UI.UserManagerMain:listOnMouseDown(x, y)
     if #self.items == 0 then return end
@@ -89,7 +116,7 @@ function PV.UI.UserManagerMain:listOnMouseDown(x, y)
 end
 
 -- ============================================================
--- AllowList: mouse down (left = select, right = context menu)
+-- Liberados: clique (esquerdo e direito so selecionam)
 -- ============================================================
 function PV.UI.UserManagerMain:allowListOnMouseDown(x, y)
     if #self.items == 0 then return end
@@ -106,18 +133,20 @@ function PV.UI.UserManagerMain:allowListOnMouseDown(x, y)
 end
 
 function PV.UI.UserManagerMain:allowListOnRightMouseDown(x, y)
-    -- Right-click inside the list: just select the row (no UI context menu).
-    -- Quick-allow presets are available by right-clicking the player character in the world.
     if #self.items == 0 then return end
     local row = self:rowAt(x, y)
     if row > #self.items then row = #self.items end
     if row < 1 then return end
     self.selected = row
-    self.parent:onAllowListSelectionChange()
+
+    local owner = PV_getOwner(self)
+    if owner and owner.onAllowListSelectionChange then
+        owner:onAllowListSelectionChange()
+    end
 end
 
 -- ============================================================
--- Vehicle 3D Preview
+-- Previa 3D do veiculo
 -- ============================================================
 local PV_USER_VEHICLE_PREVIEW_ZOOM = 4.6
 local PV_USER_VEHICLE_PREVIEW_PAN_Y = 24
@@ -132,8 +161,8 @@ local function PV_applyUserVehiclePreviewCamera(scene)
     end
     pcall(function() scene.javaObject:fromLua1("setZoom", PV_USER_VEHICLE_PREVIEW_ZOOM) end)
 
-    -- Apply once per scene. dragView is cumulative, so repeating it would
-    -- keep shifting the vehicle whenever the preview is rebuilt or refreshed.
+    -- Uma vez por cena. O dragView e cumulativo: repetir empurraria o veiculo
+    -- a cada remontagem da previa.
     if not scene._pvUserPreviewPanApplied then
         pcall(function() scene.javaObject:fromLua2("dragView", 0, PV_USER_VEHICLE_PREVIEW_PAN_Y) end)
         scene._pvUserPreviewPanApplied = true
@@ -147,14 +176,12 @@ function PV.UI.UserManagerMain:setVehiclePreview(sqlid)
         self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", "")
         return
     end
-    local model = vEntry.CarModel or ""
-    self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", model)
+    self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", vEntry.CarModel or "")
 end
 
 function PV.UI.UserManagerMain:setVehiclePreviewModel(model)
     if not self.vehiclePreview or not self.vehiclePreview.javaObject then return end
-    local script = tostring(model or "")
-    self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", script)
+    self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", tostring(model or ""))
 end
 
 function PV.UI.UserManagerMain:vehiclePreviewOnRightMouseDown(x, y)
@@ -169,34 +196,35 @@ function PV.UI.UserManagerMain:vehiclePreviewOnRightMouseDown(x, y)
 end
 
 -- ============================================================
--- Helper: Calculate expiry text (similar to AdminManager logic)
+-- "Expira em": texto e cor de estado
 -- ============================================================
 local function calcExpiryUser(ownerID)
     local timeoutHours = tonumber(SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.ClaimTimeoutHours or 0) or 0
     if timeoutHours <= 0 then
-        return getText("IGUI_PV_Admin_Col_Expiry_Never")
+        return getText("IGUI_PV_Admin_Col_Expiry_Never"), nil
     end
     local pData = PV.dbByPlayerID and PV.dbByPlayerID[ownerID]
     local logoff = pData and pData.LastKnownLogoffTime or nil
     if not logoff then
-        return getText("IGUI_PV_Admin_Col_Expiry_Never")
+        return getText("IGUI_PV_Admin_Col_Expiry_Never"), nil
     end
     local now = os.time()
     local expireAt = logoff + timeoutHours * 3600
     local remaining = expireAt - now
     if remaining <= 0 then
-        return getText("IGUI_PV_Admin_Col_Expiry_Expired")
+        return getText("IGUI_PV_Admin_Col_Expiry_Expired"), "bad"
     end
     local expireDate = os.date("%d-%b-%y %H:%M", expireAt)
     local isOnline = (getPlayerByUsername and getPlayerByUsername(ownerID) ~= nil) or false
     if isOnline then
-        return getText("IGUI_PV_Admin_Col_Expiry_Online", expireDate)
+        return getText("IGUI_PV_Admin_Col_Expiry_Online", expireDate), "good"
     end
-    return expireDate
+    if remaining < 86400 then return expireDate, "warn" end
+    return expireDate, nil
 end
 
 -- ============================================================
--- Vehicle selection change
+-- Mudou o veiculo selecionado
 -- ============================================================
 function PV.UI.UserManagerMain:onSelectionChange()
     if not self.btnUnclaim then return end
@@ -211,59 +239,55 @@ function PV.UI.UserManagerMain:onSelectionChange()
     local isDoc  = type(rawKey) == "string" and string.sub(rawKey, 1, 4) == "doc:"
 
     if isDoc then
-        -- Document-state vehicle: disable claim management, show basic info
+        -- Veiculo em forma de titulo (documento): nao ha o que gerenciar.
         self.btnUnclaim:setEnable(false)
         self.btnPublicPerms:setEnable(false)
         if self.btnTransfer then self.btnTransfer:setEnable(false) end
         if self.btnRename then self.btnRename:setEnable(false) end
-        local docId   = string.sub(rawKey, 5)
-        local docs    = PV.dbDocuments or {}
+
+        local docId    = string.sub(rawKey, 5)
+        local docs     = PV.dbDocuments or {}
         local docEntry = docs[docId]
-        local function _docValidityText(entry)
+
+        local function docValidityText(entry)
             if type(entry) ~= "table" then return "-" end
             local ex = tonumber(entry.expiresAt) or 0
-            if ex <= 0 then return getText("IGUI_PV_Doc_ValidityNever") end
-            if os.time() >= ex then return getText("IGUI_PV_Doc_ExpiredShort") end
-            return getText("IGUI_PV_Doc_ValidityUntil", os.date("%d-%b-%y %H:%M", ex))
+            if ex <= 0 then return getText("IGUI_PV_Doc_ValidityNever"), nil end
+            if os.time() >= ex then return getText("IGUI_PV_Doc_ExpiredShort"), "bad" end
+            return getText("IGUI_PV_Doc_ValidityUntil", os.date("%d-%b-%y %H:%M", ex)), nil
         end
-        local function _docStatusText(entry)
+        local function docStatusText(entry)
             local st = tostring(entry and entry.status or "held")
             if st == "listed" then return getText("IGUI_PV_Doc_Status_Listed") end
             if st == "transferred" then return getText("IGUI_PV_Doc_Status_Transferred") end
             if st == "redeemed" then return getText("IGUI_PV_Doc_Status_Redeemed") end
             return getText("IGUI_PV_Doc_Status_Held")
         end
-        -- Show document info in the info panel using available labels
-        if self.lblCarNameVal then
-            self.lblCarNameVal:setName((docEntry and docEntry.vehicleName) or docId)
-        end
-        if self.lblLocationVal then
-            self.lblLocationVal:setName(_docStatusText(docEntry))
-        end
-        if self.lblClaimedVal then
-            local ts = docEntry and docEntry.convertedAt
-            self.lblClaimedVal:setName(ts and os.date("%d-%b-%y %H:%M", ts) or "—")
-        end
-        if self.lblExpiresVal then
-            self.lblExpiresVal:setName(_docValidityText(docEntry))
-        end
-        -- Titulo nao tem coordenada viva; lblLocationVal mostra o status do
-        -- documento, entao updateLocationRows tem de ficar fora.
-        if self.lblDistanceVal then self.lblDistanceVal:setName("-") end
+
+        local validity, validityColor = docValidityText(docEntry)
+        local ts = docEntry and docEntry.convertedAt
+        self.info = {
+            car          = (docEntry and docEntry.vehicleName) or docId,
+            location     = docStatusText(docEntry),
+            claimed      = ts and os.date("%d-%b-%y %H:%M", ts) or "-",
+            expires      = validity,
+            expiresColor = validityColor,
+            distance     = "-",
+        }
+        -- Titulo nao tem coordenada viva: updateLocationRows fica fora.
         self.locSqlid = nil
-        -- Keep 3D preview for titles when scriptName is available in doc entry.
+
         local docModel = (docEntry and (docEntry.scriptName or docEntry.CarModel)) or ""
         self:setVehiclePreviewModel(docModel)
         if self.listAllowList then self.listAllowList:clear() end
         self:refreshGroupAccess(nil)
         self:onAllowListSelectionChange()
     else
-        -- Normal claimed vehicle
         local sqlid = rawKey
-        self.btnUnclaim:setEnable(hasItem and not isDoc)
-        self.btnPublicPerms:setEnable(hasItem and not isDoc)
-        if self.btnTransfer then self.btnTransfer:setEnable(hasItem and not isDoc) end
-        if self.btnRename then self.btnRename:setEnable(hasItem and not isDoc) end
+        self.btnUnclaim:setEnable(hasItem)
+        self.btnPublicPerms:setEnable(hasItem)
+        if self.btnTransfer then self.btnTransfer:setEnable(hasItem) end
+        if self.btnRename then self.btnRename:setEnable(hasItem) end
         self:updateInfoPanel(sqlid)
         self:setVehiclePreview(sqlid)
         self:refreshAllowList(sqlid)
@@ -273,7 +297,7 @@ function PV.UI.UserManagerMain:onSelectionChange()
 end
 
 -- ============================================================
--- AllowList selection change
+-- Mudou o liberado selecionado
 -- ============================================================
 function PV.UI.UserManagerMain:onAllowListSelectionChange()
     if not self.btnPlayerPerms then return end
@@ -281,20 +305,14 @@ function PV.UI.UserManagerMain:onAllowListSelectionChange()
                        and #self.listAllowList.items > 0
                        and self.listAllowList.selected > 0
                        and self.listAllowList.selected <= #self.listAllowList.items)
-    self.btnPlayerPerms:setEnable(hasPlayer)
-    self.btnRemovePlayer:setEnable(hasPlayer)
+    local onPlayersTab = (self.allowTab == "players")
+    self.btnPlayerPerms:setEnable(hasPlayer and onPlayersTab)
+    self.btnRemovePlayer:setEnable(hasPlayer and onPlayersTab)
 end
 
-
-
 -- ============================================================
--- Allowed Players tabs (By Name / Safehouse / Faction)
+-- Abas dos liberados (Por nome / Safehouse / Faccao)
 -- ============================================================
-function PV.UI.UserManagerMain:onAllowTabClick(btn)
-    if not btn or not btn.internal then return end
-    self:setAllowTab(btn.internal)
-end
-
 function PV.UI.UserManagerMain:setAllowTab(tab)
     if tab ~= "players" and tab ~= "safehouse" and tab ~= "faction" then
         tab = "players"
@@ -304,22 +322,15 @@ function PV.UI.UserManagerMain:setAllowTab(tab)
     if self.allowPanelPlayers then self.allowPanelPlayers:setVisible(tab == "players") end
     if self.allowPanelSafehouse then self.allowPanelSafehouse:setVisible(tab == "safehouse") end
     if self.allowPanelFaction then self.allowPanelFaction:setVisible(tab == "faction") end
+    if self.allowTabs then self.allowTabs:setActive(tab, true) end
 
-    if self.btnAllowTabPlayers then PV.UI.ApplyButtonStyle(self.btnAllowTabPlayers, (tab == "players") and "primary" or nil) end
-    if self.btnAllowTabSafehouse then PV.UI.ApplyButtonStyle(self.btnAllowTabSafehouse, (tab == "safehouse") and "primary" or nil) end
-    if self.btnAllowTabFaction then PV.UI.ApplyButtonStyle(self.btnAllowTabFaction, (tab == "faction") and "primary" or nil) end
-
--- When not in "By Name" tab, disable player-specific action buttons
-if tab ~= "players" then
-    if self.btnPlayerPerms then self.btnPlayerPerms:setEnable(false) end
-    if self.btnRemovePlayer then self.btnRemovePlayer:setEnable(false) end
-else
     self:onAllowListSelectionChange()
-end
 end
 
 -- ============================================================
--- Group access toggles (per-vehicle): Safehouse / Faction
+-- Acesso por grupo (por veiculo): Safehouse / Faccao
+-- O titulo do botao e o estado atual (Ligado / Desligado) com o icone, que e
+-- como o estado aparece sem usar cor sozinha.
 -- ============================================================
 function PV.UI.UserManagerMain:refreshGroupAccess(sqlid)
     local entry = (sqlid and PV.getVehicleDBEntry(sqlid)) or nil
@@ -327,83 +338,63 @@ function PV.UI.UserManagerMain:refreshGroupAccess(sqlid)
     local safehouseAllowed = not (SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.AllowSafehouse == false)
     local factionAllowed = not (SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.AllowFaction == false)
 
-    local function apply(btn, lbl, enabled, available)
-        if btn then
-            btn:setEnable(hasItem and available)
-            if enabled then
-                btn:setTitle(getText("UI_PV_Toggle_On"))
-                PV.UI.ApplyButtonStyle(btn, "success")
-            else
-                btn:setTitle(getText("UI_PV_Toggle_Off"))
-                PV.UI.ApplyButtonStyle(btn, "danger")
-            end
-        end
-        if lbl then
-            lbl:setName(getText("UI_PV_Perms_State", enabled and getText("UI_PV_Toggle_On") or getText("UI_PV_Toggle_Off")))
+    local function apply(btn, enabled, available)
+        if not btn then return end
+        btn:setEnable(hasItem and available)
+        if enabled then
+            btn:setTitle(getText("UI_PV_Toggle_On"))
+            if btn.setIcon then btn:setIcon("check") end
+        else
+            btn:setTitle(getText("UI_PV_Toggle_Off"))
+            if btn.setIcon then btn:setIcon("minus") end
         end
     end
 
-    apply(self.btnToggleSafehouse,    self.lblSafehouseState,    safehouseAllowed and entry and entry.AllowSafehouse == true,   safehouseAllowed)
-    apply(self.btnToggleFaction,      self.lblFactionState,      factionAllowed and entry and entry.AllowFaction == true,       factionAllowed)
-    apply(self.btnToggleSafehouseRV,  self.lblSafehouseRVState,  safehouseAllowed and entry and entry.AllowSafehouseRV == true, safehouseAllowed)
-    apply(self.btnToggleFactionRV,    self.lblFactionRVState,    factionAllowed and entry and entry.AllowFactionRV == true,     factionAllowed)
+    apply(self.btnToggleSafehouse,   safehouseAllowed and entry and entry.AllowSafehouse == true,   safehouseAllowed)
+    apply(self.btnToggleFaction,     factionAllowed and entry and entry.AllowFaction == true,       factionAllowed)
+    apply(self.btnToggleSafehouseRV, safehouseAllowed and entry and entry.AllowSafehouseRV == true, safehouseAllowed)
+    apply(self.btnToggleFactionRV,   factionAllowed and entry and entry.AllowFactionRV == true,     factionAllowed)
+end
+
+--- Envia a troca de um acesso de grupo. `field` e o nome do campo no comando.
+function PV.UI.UserManagerMain:sendGroupAccess(entryField, commandField, sandboxKey)
+    if SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle[sandboxKey] == false then return end
+    if self.listVehicles.selected < 1 then return end
+    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
+    local entry = PV.getVehicleDBEntry(sqlid)
+    if not entry then return end
+    local payload = { sqlid = sqlid }
+    payload[commandField] = not (entry[entryField] == true)
+    sendClientCommand(getPlayer(), "ProtectVehicle", "setGroupAccess", payload)
 end
 
 function PV.UI.UserManagerMain:onToggleSafehouseClick(btn)
-    if SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.AllowSafehouse == false then return end
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
-    local entry = PV.getVehicleDBEntry(sqlid)
-    if not entry then return end
-    local newVal = not (entry.AllowSafehouse == true)
-    sendClientCommand(getPlayer(), "ProtectVehicle", "setGroupAccess", { sqlid = sqlid, allowSafehouse = newVal })
+    self:sendGroupAccess("AllowSafehouse", "allowSafehouse", "AllowSafehouse")
 end
 
 function PV.UI.UserManagerMain:onToggleFactionClick(btn)
-    if SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.AllowFaction == false then return end
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
-    local entry = PV.getVehicleDBEntry(sqlid)
-    if not entry then return end
-    local newVal = not (entry.AllowFaction == true)
-    sendClientCommand(getPlayer(), "ProtectVehicle", "setGroupAccess", { sqlid = sqlid, allowFaction = newVal })
+    self:sendGroupAccess("AllowFaction", "allowFaction", "AllowFaction")
 end
 
 function PV.UI.UserManagerMain:onToggleSafehouseRVClick(btn)
-    if SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.AllowSafehouse == false then return end
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
-    local entry = PV.getVehicleDBEntry(sqlid)
-    if not entry then return end
-    local newVal = not (entry.AllowSafehouseRV == true)
-    sendClientCommand(getPlayer(), "ProtectVehicle", "setGroupAccess", { sqlid = sqlid, allowSafehouseRV = newVal })
+    self:sendGroupAccess("AllowSafehouseRV", "allowSafehouseRV", "AllowSafehouse")
 end
 
 function PV.UI.UserManagerMain:onToggleFactionRVClick(btn)
-    if SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.AllowFaction == false then return end
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
-    local entry = PV.getVehicleDBEntry(sqlid)
-    if not entry then return end
-    local newVal = not (entry.AllowFactionRV == true)
-    sendClientCommand(getPlayer(), "ProtectVehicle", "setGroupAccess", { sqlid = sqlid, allowFactionRV = newVal })
+    self:sendGroupAccess("AllowFactionRV", "allowFactionRV", "AllowFaction")
 end
 
 -- ============================================================
--- Info panel (now below vehicle list with 4 rows)
+-- Dados do veiculo
 -- ============================================================
 function PV.UI.UserManagerMain:updateInfoPanel(sqlid)
-    if not self.lblCarNameVal then return end
     local data = sqlid and PV.getVehicleDBEntry(sqlid)
     if not data then
-        self.lblCarNameVal:setName("-")
-        self.lblLocationVal:setName("-")
-        self.lblClaimedVal:setName("-")
-        self.lblExpiresVal:setName("-")
-        if self.lblDistanceVal then self.lblDistanceVal:setName("-") end
+        self.info = { car = "-", location = "-", claimed = "-", expires = "-", distance = "-" }
         self.locSqlid = nil
         return
     end
+
     local rawModel = data.CarModel or ""
     local modelName = PV.getVehicleDisplayNameFromModel(rawModel)
     local carName  = PV.getEntryDisplayName(data)
@@ -412,29 +403,34 @@ function PV.UI.UserManagerMain:updateInfoPanel(sqlid)
         -- que carro "Batmovel" e.
         carName = getText("UI_PV_User_CarNameWithNick", carName, modelName)
     end
-    local claimedDate = data.ClaimDateTime and os.date("%d-%b-%y %H:%M", data.ClaimDateTime) or "?"
-    local expiryText = calcExpiryUser(data.OwnerPlayerID or "")
-    
-    self.lblCarNameVal:setName(carName)
-    self.lblClaimedVal:setName(claimedDate)
-    self.lblExpiresVal:setName(expiryText)
 
-    -- Localizacao e distancia ficam em updateLocationRows: o prerender do
-    -- painel as refaz enquanto o jogador se move.
+    local expiryText, expiryColor = calcExpiryUser(data.OwnerPlayerID or "")
+
+    self.info = {
+        car          = carName,
+        location     = "?",
+        claimed      = data.ClaimDateTime and os.date("%d-%b-%y %H:%M", data.ClaimDateTime) or "?",
+        expires      = expiryText,
+        expiresColor = expiryColor,
+        distance     = "-",
+    }
+
+    -- Local e distancia ficam em updateLocationRows: o prerender do painel as
+    -- refaz enquanto o jogador anda.
     self.locSqlid = sqlid
     self:updateLocationRows()
 end
 
 -- ============================================================
--- Linhas de localizacao e distancia
+-- Local e distancia
 --
--- Separadas de updateInfoPanel porque mudam sozinhas: as coordenadas
--- chegam do servidor pelo sync e a distancia muda com o jogador andando.
--- locSqlid = nil (titulo selecionado, ou nada) significa nao mexer nas
--- labels, que nesse caso mostram o estado do documento.
+-- Separados de updateInfoPanel porque mudam sozinhos: as coordenadas chegam do
+-- servidor pelo sync e a distancia muda com o jogador andando. locSqlid = nil
+-- (titulo selecionado, ou nada) significa nao mexer nos campos, que nesse caso
+-- mostram o estado do documento.
 -- ============================================================
 function PV.UI.UserManagerMain:updateLocationRows()
-    if not self.lblLocationVal then return end
+    if not self.info then return end
 
     local data = self.locSqlid and PV.getVehicleDBEntry(self.locSqlid) or nil
     if not data then return end
@@ -442,24 +438,45 @@ function PV.UI.UserManagerMain:updateLocationRows()
     local x = tonumber(data.LastLocationX)
     local y = tonumber(data.LastLocationY)
     if not (x and y) then
-        self.lblLocationVal:setName("?")
-        if self.lblDistanceVal then self.lblDistanceVal:setName("-") end
+        self.info.location = "?"
+        self.info.distance = "-"
         return
     end
 
     local locText = tostring(math.floor(x)) .. ", " .. tostring(math.floor(y))
     local age = PV.UI.FormatLocationAge and PV.UI.FormatLocationAge(data.LastLocationUpdateDateTime)
     if age then locText = locText .. "  (" .. age .. ")" end
-    self.lblLocationVal:setName(locText)
+    self.info.location = locText
 
-    if self.lblDistanceVal then
-        local dist = PV.UI.FormatDistanceTo and PV.UI.FormatDistanceTo(x, y)
-        self.lblDistanceVal:setName(dist or "-")
+    local dist = PV.UI.FormatDistanceTo and PV.UI.FormatDistanceTo(x, y)
+    self.info.distance = dist or "-"
+end
+
+--- Desenha os dados do veiculo no cartao (rotulo a esquerda, valor a direita).
+function PV.UI.UserManagerMain:drawInfo(panel)
+    local g = self.infoGeom
+    if not g then return end
+    local info = self.info or {}
+    local rowH = g.rowH
+
+    local rows = {
+        { g.labels.car,      info.car      or "-", nil },
+        { g.labels.location, info.location or "-", nil },
+        { g.labels.distance, info.distance or "-", nil },
+        { g.labels.claimed,  info.claimed  or "-", nil },
+        { g.labels.expires,  info.expires  or "-", info.expiresColor },
+    }
+
+    local y = 0
+    for i = 1, #rows do
+        S.text(panel, rows[i][1], 0, y, "label", "body")
+        S.text(panel, S.truncate(rows[i][2], g.valueW, "body"), g.valueX, y, rows[i][3] or "text", "body")
+        y = y + rowH
     end
 end
 
 -- ============================================================
--- AllowList refresh
+-- Liberados por nome
 -- ============================================================
 function PV.UI.UserManagerMain:refreshAllowList(sqlid)
     if not self.listAllowList then return end
@@ -474,12 +491,13 @@ function PV.UI.UserManagerMain:refreshAllowList(sqlid)
 end
 
 -- ============================================================
--- Populate vehicle list (claimed vehicles + document-state vehicles)
+-- Lista de veiculos (protegidos + em forma de titulo)
 -- ============================================================
 function PV.UI.UserManagerMain:refreshList()
     self.listVehicles:clear()
     local username = getPlayer():getUsername()
-    local function _hasDocItemWithId(container, targetDocId)
+
+    local function hasDocItemWithId(container, targetDocId)
         if not container or not targetDocId then return false end
         local items = container.getItems and container:getItems() or nil
         if not items then return false end
@@ -492,7 +510,7 @@ function PV.UI.UserManagerMain:refreshList()
                 end
                 local nested = (it.getItemContainer and it:getItemContainer())
                     or (it.getInventory and it:getInventory())
-                if nested and _hasDocItemWithId(nested, targetDocId) then
+                if nested and hasDocItemWithId(nested, targetDocId) then
                     return true
                 end
             end
@@ -500,7 +518,7 @@ function PV.UI.UserManagerMain:refreshList()
         return false
     end
 
-    -- Claimed vehicles
+    -- Protegidos
     local pData = PV.dbByPlayerID and PV.dbByPlayerID[username]
     if pData then
         for sqlid, _ in pairs(pData) do
@@ -513,7 +531,7 @@ function PV.UI.UserManagerMain:refreshList()
         end
     end
 
-    -- Document-state vehicles (held by this player, status "held")
+    -- Em forma de titulo (na mao deste jogador, status "held")
     local docs = PV.dbDocuments
     local byPlayer = PV.dbDocumentsByPlayer
     local playerInv = getPlayer() and getPlayer():getInventory() or nil
@@ -523,10 +541,9 @@ function PV.UI.UserManagerMain:refreshList()
             if docEntry
                 and docEntry.status == "held"
                 and docEntry.ownerName == username
-                and _hasDocItemWithId(playerInv, docId) then
-                local label = (docEntry.vehicleName or docId) ..
-                    " " .. getText("IGUI_PV_DocTag")
-                -- Store docId with a "doc:" prefix so onSelectionChange can distinguish
+                and hasDocItemWithId(playerInv, docId) then
+                local label = (docEntry.vehicleName or docId) .. " " .. getText("IGUI_PV_DocTag")
+                -- O prefixo "doc:" e o que faz onSelectionChange distinguir.
                 self.listVehicles:addItem(label, "doc:" .. docId)
             end
         end
@@ -541,8 +558,8 @@ end
 -- ============================================================
 -- Caixa de avisos
 --
--- O rotulo carrega a contagem de nao lidos: e o sinal de "tem coisa nova
--- aqui" sem precisar de icone nem janela extra aberta.
+-- O rotulo carrega a contagem de nao lidos e o contorno vira vermelho: e o
+-- sinal de "tem coisa nova aqui" sem precisar de janela extra aberta.
 -- ============================================================
 function PV.UI.UserManagerMain:onNoticesClick()
     if PV.UI.OpenNotices then PV.UI.OpenNotices() end
@@ -553,10 +570,10 @@ function PV.UI.UserManagerMain:updateNoticesButton()
     local unread = tonumber(PV.noticesUnread) or 0
     if unread > 0 then
         self.btnNotices:setTitle(getText("UI_PV_Notice_ButtonCount", tostring(unread)))
-        PV.UI.ApplyButtonStyle(self.btnNotices, "primary")
+        PV.UI.SetButtonKind(self.btnNotices, "primary")
     else
         self.btnNotices:setTitle(getText("UI_PV_Notice_Button"))
-        PV.UI.ApplyButtonStyle(self.btnNotices)
+        PV.UI.SetButtonKind(self.btnNotices, nil)
     end
 end
 
@@ -564,7 +581,7 @@ end
 -- Slots de protecao
 --
 -- Quando a carencia esta correndo o jogador tem horas para agir antes de
--- perder um veiculo, entao o botao muda de cor e avisa no proprio rotulo.
+-- perder um veiculo, entao o botao avisa no proprio rotulo.
 -- ============================================================
 function PV.UI.UserManagerMain:onSlotsClick()
     if PV.UI.OpenSlots then PV.UI.OpenSlots() end
@@ -575,36 +592,40 @@ function PV.UI.UserManagerMain:updateSlotsButton()
     local s = PV.mySlots
     if type(s) == "table" and (tonumber(s.grace) or 0) > 0 then
         self.btnSlots:setTitle(getText("UI_PV_Slots_ButtonRisk"))
-        PV.UI.ApplyButtonStyle(self.btnSlots, "danger")
+        PV.UI.SetButtonKind(self.btnSlots, "danger")
     else
         self.btnSlots:setTitle(getText("UI_PV_Slots_Button"))
-        PV.UI.ApplyButtonStyle(self.btnSlots)
+        PV.UI.SetButtonKind(self.btnSlots, nil)
     end
 end
 
 -- ============================================================
--- Claim status footer: vehicle count / limit + role, per sandbox config.
+-- Status de protecao: quantos veiculos, o limite da role e a dica de upgrade
 -- ============================================================
 function PV.UI.UserManagerMain:updateClaimStatus()
-    if not self.lblClaimCount then return end
     local player = getPlayer()
     if not player then return end
 
     local roleName = PV.getPlayerRoleName(player)
     if not roleName or roleName == "" then roleName = "User" end
 
+    local limit
     if PV.isStaffPlayer(player) then
-        self.lblClaimCount:setName(getText("UI_PV_User_ClaimCountLine", tostring(PV.getClaimCount(player)), "∞"))
+        limit = getText("UI_PV_User_ClaimLimitUnlimited")
     else
-        self.lblClaimCount:setName(getText("UI_PV_User_ClaimCountLine", tostring(PV.getClaimCount(player)), tostring(PV.getClaimLimit(player))))
+        limit = tostring(PV.getClaimLimit(player))
     end
-    if self.lblClaimRole then
-        self.lblClaimRole:setName(getText("UI_PV_User_RoleLine", roleName))
-    end
+
+    self.claimStatus = {
+        count = getText("UI_PV_User_ClaimCountLine", tostring(PV.getClaimCount(player)), limit),
+        role  = getText("UI_PV_User_RoleLine", roleName),
+        hint  = (not PV.isStaffPlayer(player) and not PV.isSupporterPlayer(player))
+                and getText("UI_PV_User_ClaimUpgradeHint") or nil,
+    }
 end
 
 -- ============================================================
--- Button: Unclaim
+-- Botao: desproteger
 -- ============================================================
 function PV.UI.UserManagerMain:onUnclaimClick(btn)
     if self.listVehicles.selected < 1 then return end
@@ -627,13 +648,11 @@ function PV.UI.UserManagerMain:onConfirmUnclaim(btn)
     if self.listVehicles.selected < 1 then return end
     local sqlid = self.listVehicles.items[self.listVehicles.selected].item
     if not sqlid then return end
-    
-    -- FIXED: Enviar comando unclaim
+
     sendClientCommand(getPlayer(), "ProtectVehicle", "unclaim", { sqlid = sqlid })
-    
-    -- FIXED: Aguardar um frame para garantir que o servidor processa antes de atualizar UI
-    -- O servidor vai enviar o comando "removeVehicle" que vai limpar o DB e atualizar a UI
-    -- Mas precisamos limpar a seleção local imediatamente para evitar clicks duplicados
+
+    -- O servidor responde com removeVehicle e a lista se refaz; a selecao sai
+    -- agora para nao agir duas vezes sobre o mesmo item.
     self.listVehicles.selected = 0
     self:onSelectionChange()
 end
@@ -646,12 +665,18 @@ end
 -- com o apelido atual para o jogador editar em vez de redigitar; apagar tudo
 -- e confirmar remove o apelido e devolve o nome do modelo.
 -- ============================================================
+function PV.UI.UserManagerMain:selectedSqlid()
+    if self.listVehicles.selected < 1 then return nil end
+    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
+    if not sqlid then return nil end
+    if type(sqlid) == "string" and string.sub(sqlid, 1, 4) == "doc:" then return nil end
+    return sqlid
+end
+
 function PV.UI.UserManagerMain:onRenameClick(btn)
     if not ISTextBox then return end
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
+    local sqlid = self:selectedSqlid()
     if not sqlid then return end
-    if type(sqlid) == "string" and string.sub(sqlid, 1, 4) == "doc:" then return end
 
     local data = PV.getVehicleDBEntry(sqlid)
     local current = (data and type(data.Nickname) == "string") and data.Nickname or ""
@@ -673,10 +698,8 @@ function PV.UI.UserManagerMain:onRenameEntered(button)
     local entry = button.parent and button.parent.entry
     local name = entry and entry:getText() or ""
 
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
+    local sqlid = self:selectedSqlid()
     if not sqlid then return end
-    if type(sqlid) == "string" and string.sub(sqlid, 1, 4) == "doc:" then return end
 
     -- Texto cru mesmo: quem sabe o que vale e o servidor, que saneia de novo.
     sendClientCommand(getPlayer(), "ProtectVehicle", "renameVehicle",
@@ -686,17 +709,15 @@ end
 -- ============================================================
 -- Transferir propriedade
 --
--- Dois passos de proposito: a acao e destrutiva para quem transfere
--- (perde o veiculo e o acesso) e nao tem desfazer. Primeiro pede o
--- nome, depois confirma com o nome do carro e do destinatario na tela.
--- Toda a validacao de verdade acontece no servidor.
+-- Dois passos de proposito: a acao e destrutiva para quem transfere (perde o
+-- veiculo e o acesso) e nao tem desfazer. Primeiro pede o nome, depois
+-- confirma com o nome do carro e do destinatario na tela. Toda a validacao de
+-- verdade acontece no servidor.
 -- ============================================================
 function PV.UI.UserManagerMain:onTransferClick(btn)
     if not ISTextBox then return end
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
+    local sqlid = self:selectedSqlid()
     if not sqlid then return end
-    if type(sqlid) == "string" and string.sub(sqlid, 1, 4) == "doc:" then return end
 
     local w, h = 320, 180
     local modal = ISTextBox:new(
@@ -717,10 +738,8 @@ function PV.UI.UserManagerMain:onTransferTargetEntered(button)
     name = tostring(name):match("^%s*(.-)%s*$")
     if name == "" then return end
 
-    if self.listVehicles.selected < 1 then return end
-    local sqlid = self.listVehicles.items[self.listVehicles.selected].item
+    local sqlid = self:selectedSqlid()
     if not sqlid then return end
-    if type(sqlid) == "string" and string.sub(sqlid, 1, 4) == "doc:" then return end
 
     local data = PV.getVehicleDBEntry(sqlid)
     local carName = data and PV.getEntryDisplayName(data) or "?"
@@ -750,14 +769,14 @@ function PV.UI.UserManagerMain:onConfirmTransfer(btn)
     sendClientCommand(getPlayer(), "ProtectVehicle", "transferOwner",
         { sqlid = pending.sqlid, targetPlayer = pending.target })
 
-    -- O servidor responde com updatePlayerData/updateVehicleData e a lista
-    -- se refaz; limpamos a selecao para nao agir sobre um item que saiu.
+    -- O servidor responde com updatePlayerData/updateVehicleData e a lista se
+    -- refaz; limpamos a selecao para nao agir sobre um item que saiu.
     self.listVehicles.selected = 0
     self:onSelectionChange()
 end
 
 -- ============================================================
--- Button: Public Permissions (red)
+-- Botoes de permissoes
 -- ============================================================
 function PV.UI.UserManagerMain:onPublicPermsClick(btn)
     if self.listVehicles.selected < 1 then return end
@@ -769,9 +788,6 @@ function PV.UI.UserManagerMain:onPublicPermsClick(btn)
     self.subPanel = PV.UI.OpenPermissionPanel(sqlid, nil)
 end
 
--- ============================================================
--- Button: Player Permissions (enabled when player selected)
--- ============================================================
 function PV.UI.UserManagerMain:onPlayerPermsClick(btn)
     if self.listVehicles.selected < 1 then return end
     local sqlid = self.listVehicles.items[self.listVehicles.selected].item
@@ -786,7 +802,7 @@ function PV.UI.UserManagerMain:onPlayerPermsClick(btn)
 end
 
 -- ============================================================
--- Button: Add player to AllowList
+-- Liberar / remover jogador
 -- ============================================================
 function PV.UI.UserManagerMain:onAddPlayerClick(btn)
     if self.listVehicles.selected < 1 then return end
@@ -801,9 +817,6 @@ function PV.UI.UserManagerMain:onAddPlayerClick(btn)
     self.inputPlayerName:setText("")
 end
 
--- ============================================================
--- Button: Remove player from AllowList
--- ============================================================
 function PV.UI.UserManagerMain:onRemovePlayerClick(btn)
     if self.listVehicles.selected < 1 then return end
     local sqlid = self.listVehicles.items[self.listVehicles.selected].item
@@ -819,129 +832,94 @@ end
 -- initialise / createChildren
 -- ============================================================
 function PV.UI.UserManagerMain:initialise()
-    ISCollapsableWindow.initialise(self)
+    PV.UI.WindowBase.initialise(self)
 end
 
 function PV.UI.UserManagerMain:createChildren()
-    ISCollapsableWindow.createChildren(self)
+    PV.UI.WindowBase.createChildren(self)
     self:buildLayout()
 end
 
 function PV.UI.UserManagerMain:buildLayout()
-    local theme = PV.UI.Theme
-    local c = theme.colors
-    local m = theme.metrics
-
-    local PAD  = m.pad
-    local GAP  = m.gap
-    local btnH = math.floor(28 * m.scale)
-    local rowH = getTextManager():getFontHeight(UIFont.NewSmall) + 6
+    local GAP  = S.space.md
+    local btnH = S.btnH
+    local rowH = S.rowH("body")
 
     self.watermarkTexture = getTexture("media/textures/PV_ServerHand_Watermark.png")
 
-    -- Clamp to minimum without calling setWidth/setHeight (avoids breaking resize grip)
-    local effectiveW = math.max(self.width,  math.floor(520 * m.scale))
-    local effectiveH = math.max(self.height, math.floor(440 * m.scale))
+    local cx, cy, cw, ch = self:contentRect()
 
-    local contentY = PAD_TOP + PAD
-    local contentH = effectiveH - contentY - PAD
+    -- O status de protecao decide se sobra uma linha de dica no pe do cartao
+    -- de veiculos, entao e calculado ANTES das alturas.
+    self:updateClaimStatus()
 
-    -- HEIGHTS: AllowList height now matches Preview height
-    local actionH = math.floor(64  * m.scale)
-    local avail   = contentH - actionH - (GAP * 2)
+    local showHint = (self.claimStatus and self.claimStatus.hint) and true or false
+
+    -- Alturas: previa e liberados tem a mesma altura (pedido do dono).
+    local actionH = PV.UI.CardPanel.heightFor(btnH, false)
+    local avail   = ch - actionH - (GAP * 2)
     local topH    = math.floor(avail / 2)
-    if topH < math.floor(190 * m.scale) then topH = math.floor(190 * m.scale) end
-
-    -- Keep mid section equal to preview height (requested)
+    local minTopH = userMinTopH(showHint)
+    if topH < minTopH then topH = minTopH end
     local midH = topH
 
-    -- Clamp if the window is too small
-    local total = (topH * 2) + actionH + (GAP * 2)
-    if total > contentH then
-        topH = math.floor((contentH - actionH - (GAP * 2)) / 2)
-        midH = topH
-    end
-
-    local leftW  = math.floor(250 * m.scale)
-    local rightW = effectiveW - (PAD * 2) - GAP - leftW
-    local leftX  = PAD
+    local leftW  = math.floor(280 * S.scale)
+    if leftW > math.floor(cw * 0.42) then leftW = math.floor(cw * 0.42) end
+    local rightW = cw - GAP - leftW
+    local leftX  = cx
     local rightX = leftX + leftW + GAP
 
+    local win = self
+
     -- ========================================================
-    -- TOP LEFT: Vehicles (list + claim status footer)
+    -- ALTO A ESQUERDA: veiculos (lista + status + avisos/slots)
     -- ========================================================
-    self.cardVehicles = PV.UI.CardPanel:new(leftX, contentY, leftW, topH, getText("UI_PV_Section_Vehicles"))
+    self.cardVehicles = PV.UI.CardPanel:new(leftX, cy, leftW, topH, getText("UI_PV_Section_Vehicles"))
     self.cardVehicles:initialise(); self.cardVehicles:instantiate()
     self:addChild(self.cardVehicles)
 
     local vx, vy, vw, vh = self.cardVehicles:getInnerRect()
 
-    -- Reserve footer space for claim count / role, plus an upgrade hint for non-supporters.
-    local statusGap = math.floor(4 * m.scale)
-    local claimPlayer = getPlayer()
-    local showUpgradeHint = claimPlayer ~= nil
-        and not PV.isStaffPlayer(claimPlayer)
-        and not PV.isSupporterPlayer(claimPlayer)
-    local noticeBtnH = math.floor(24 * m.scale)
-    if noticeBtnH < 20 then noticeBtnH = 20 end
-    local hintH = showUpgradeHint and (rowH + statusGap) or 0
-    local footerH = (rowH * 2) + statusGap + hintH + noticeBtnH + statusGap
+    local metaH = S.rowH("meta")
+    local footBtnH = S.snap(S.fontH.body + S.space.sm)
+    local statusH = rowH + metaH + (showHint and metaH or 0)
+    local footerH = statusH + S.space.xs + footBtnH
 
-    local listH = vh - footerH - statusGap
-    if listH < rowH then listH = rowH; footerH = vh - listH - statusGap end
+    local listH = vh - footerH - S.space.sm
+    if listH < rowH then listH = rowH end
 
-    self.listVehicles = ISScrollingListBox:new(vx, vy, vw, listH)
+    self.listVehicles = ISScrollingListBox:new(vx, vy, vw, listH)   -- rzui-lint: ok (lista curta: veiculos do jogador)
     self.listVehicles.onMouseDown = self.listOnMouseDown
     self.listVehicles:initialise(); self.listVehicles:instantiate()
-    self.listVehicles:setFont(UIFont.NewSmall, 4)
-    self.listVehicles.itemheight = rowH
+    PV.UI.ApplyListStyle(self.listVehicles)
     self.listVehicles.doDrawItem = function(list, y, item, alt)
         return PV.UI.DrawSimpleListItem(list, y, item, alt)
     end
-    PV.UI.ApplyListStyle(self.listVehicles)
     self.listVehicles.pvOwner = self
     self.cardVehicles:addChild(self.listVehicles)
 
-    -- Claim status footer: how many vehicles claimed vs. the role's limit.
-    local statusY = vy + listH + statusGap
-    self.lblClaimCount = ISLabel:new(vx, statusY, rowH, "", c.text.r, c.text.g, c.text.b, 1, UIFont.NewSmall, true)
-    self.lblClaimCount:initialise(); self.lblClaimCount:instantiate()
-    self.cardVehicles:addChild(self.lblClaimCount)
-
-    self.lblClaimRole = ISLabel:new(vx, statusY + rowH, rowH, "", c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-    self.lblClaimRole:initialise(); self.lblClaimRole:instantiate()
-    self.cardVehicles:addChild(self.lblClaimRole)
-
-    if showUpgradeHint then
-        self.lblClaimHint = ISLabel:new(vx, statusY + rowH * 2 + statusGap, rowH, getText("UI_PV_User_ClaimUpgradeHint"), c.accent.r, c.accent.g, c.accent.b, 1, UIFont.NewSmall, true)
-        self.lblClaimHint:initialise(); self.lblClaimHint:instantiate()
-        self.cardVehicles:addChild(self.lblClaimHint)
-    else
-        self.lblClaimHint = nil
+    -- Status de protecao, desenhado no cartao (nada de ISLabel com cor crua).
+    self.statusGeom = { x = vx, y = vy + listH + S.space.sm, w = vw, rowH = rowH, metaH = metaH }
+    self.cardVehicles.prerender = function(panel)
+        PV.UI.CardPanel.prerender(panel)
+        win:drawClaimStatus(panel)
     end
 
-    -- Avisos e Slots, lado a lado na base do card. Ficam aqui, e nao na barra
+    -- Avisos e Slots, lado a lado na base do cartao. Ficam aqui, e nao na barra
     -- de acoes de baixo, porque sao do JOGADOR e nao do veiculo selecionado:
     -- la em baixo ficariam desabilitados sem selecao.
-    local footBtnY = vy + vh - noticeBtnH
-    local footGap = math.floor(4 * m.scale)
+    local footBtnY = vy + vh - footBtnH
+    local footGap = S.space.xs
     local footBtnW = math.floor((vw - footGap) / 2)
 
-    self.btnNotices = ISButton:new(vx, footBtnY, footBtnW, noticeBtnH,
-        getText("UI_PV_Notice_Button"), self, self.onNoticesClick)
-    self.btnNotices.internal = "btnNotices"
-    self.btnNotices:initialise(); self.btnNotices:instantiate()
-    self.btnNotices.font = UIFont.NewSmall
-    PV.UI.ApplyButtonStyle(self.btnNotices)
+    self.btnNotices = PV.UI.Button(vx, footBtnY, footBtnW, footBtnH,
+        getText("UI_PV_Notice_Button"), self, self.onNoticesClick,
+        { icon = "bell", internal = "btnNotices" })
     self.cardVehicles:addChild(self.btnNotices)
 
-    self.btnSlots = ISButton:new(vx + footBtnW + footGap, footBtnY,
-        vw - footBtnW - footGap, noticeBtnH,
-        getText("UI_PV_Slots_Button"), self, self.onSlotsClick)
-    self.btnSlots.internal = "btnSlots"
-    self.btnSlots:initialise(); self.btnSlots:instantiate()
-    self.btnSlots.font = UIFont.NewSmall
-    PV.UI.ApplyButtonStyle(self.btnSlots)
+    self.btnSlots = PV.UI.Button(vx + footBtnW + footGap, footBtnY, vw - footBtnW - footGap, footBtnH,
+        getText("UI_PV_Slots_Button"), self, self.onSlotsClick,
+        { icon = "coin", internal = "btnSlots" })
     self.cardVehicles:addChild(self.btnSlots)
 
     self:updateClaimStatus()
@@ -949,9 +927,9 @@ function PV.UI.UserManagerMain:buildLayout()
     self:updateSlotsButton()
 
     -- ========================================================
-    -- TOP RIGHT: Preview
+    -- ALTO A DIREITA: previa
     -- ========================================================
-    self.cardPreview = PV.UI.CardPanel:new(rightX, contentY, rightW, topH, getText("UI_PV_Section_Preview"))
+    self.cardPreview = PV.UI.CardPanel:new(rightX, cy, rightW, topH, getText("UI_PV_Section_Preview"))
     self.cardPreview:initialise(); self.cardPreview:instantiate()
     self:addChild(self.cardPreview)
 
@@ -967,309 +945,254 @@ function PV.UI.UserManagerMain:buildLayout()
     self.cardPreview:addChild(self.vehiclePreview)
 
     -- ========================================================
-    -- MIDDLE: Stats (left) + Allowed Players (right) SIDE-BY-SIDE
-    -- Stats moved down to where AllowList used to be.
-    -- AllowList height now matches Preview height.
+    -- MEIO A ESQUERDA: dados do veiculo
     -- ========================================================
-    local midY = contentY + topH + GAP
+    local midY = cy + topH + GAP
 
-    -- ---- STATS CARD ----
     self.cardStats = PV.UI.CardPanel:new(leftX, midY, leftW, midH, getText("UI_PV_Section_Stats"))
     self.cardStats:initialise(); self.cardStats:instantiate()
     self:addChild(self.cardStats)
 
     local sx, sy, sw, sh = self.cardStats:getInnerRect()
 
-    self.infoPanel = ISPanel:new(sx, sy, sw, sh)
-    self.infoPanel.backgroundColor = { r=0, g=0, b=0, a=0 }
-    self.infoPanel.borderColor = { r=0, g=0, b=0, a=0 }
+    local renameH = S.snap(S.fontH.body + S.space.sm)
+    local infoH = sh - renameH - S.space.sm
+
+    self.infoPanel = ISPanel:new(sx, sy, sw, infoH)
+    self.infoPanel.background = false
+    self.infoPanel.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
+    self.infoPanel.borderColor = { r = 0, g = 0, b = 0, a = 0 }
     self.infoPanel:initialise(); self.infoPanel:instantiate()
-    local ownerWindow = self
+
+    local labels = {
+        car      = getText("UI_PV_User_CarName"),
+        location = getText("UI_PV_User_Location"),
+        distance = getText("UI_PV_User_Distance"),
+        claimed  = getText("UI_PV_User_Claimed"),
+        expires  = getText("UI_PV_User_ExpiresIn"),
+    }
+    local labelW = 0
+    for _, txt in pairs(labels) do
+        local w = S.textW(txt, "body")
+        if w > labelW then labelW = w end
+    end
+    local valueX = labelW + S.space.md
+    self.infoGeom = {
+        labels = labels, rowH = rowH,
+        valueX = valueX, valueW = sw - valueX,
+    }
+
     local lastLocRefreshMs = 0
     self.infoPanel.prerender = function(panel)
-        local bg = c.listAltBg
-        panel:drawRect(0, 0, panel.width, panel.height, 0.55, bg.r, bg.g, bg.b)
-        panel:drawRectBorder(0, 0, panel.width, panel.height, 1, c.cardBorder.r, c.cardBorder.g, c.cardBorder.b)
-
-        -- Distancia e idade mudam enquanto o jogador anda: refaz no maximo
-        -- 1x por segundo, nao a cada frame.
+        -- Distancia e idade mudam enquanto o jogador anda: refaz no maximo 1x
+        -- por segundo, nao a cada quadro.
         local nowMs = (getTimestampMs and getTimestampMs()) or 0
         if nowMs - lastLocRefreshMs >= 1000 then
             lastLocRefreshMs = nowMs
-            ownerWindow:updateLocationRows()
+            win:updateLocationRows()
         end
+        win:drawInfo(panel)
     end
     self.cardStats:addChild(self.infoPanel)
 
-    local labelX = PAD
-    local valueX = math.floor(95 * m.scale)
-    local infoTop = PAD
-
-    local function addInfoRow(y, labelKey, r, g, b)
-        local lbl = ISLabel:new(labelX, y, rowH, getText(labelKey), c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-        lbl:initialise(); lbl:instantiate(); self.infoPanel:addChild(lbl)
-        local val = ISLabel:new(valueX, y, rowH, "-", r or c.text.r, g or c.text.g, b or c.text.b, 1, UIFont.NewSmall, true)
-        val:initialise(); val:instantiate(); self.infoPanel:addChild(val)
-        return val
-    end
-
-    self.lblCarNameVal  = addInfoRow(infoTop,              "UI_PV_User_CarName",   c.text.r,    c.text.g,    c.text.b)
-    self.lblLocationVal = addInfoRow(infoTop + rowH,       "UI_PV_User_Location",  0.55, 0.90, 0.55)
-    self.lblClaimedVal  = addInfoRow(infoTop + rowH * 2,   "UI_PV_User_Claimed",   0.80, 0.80, 0.88)
-    self.lblExpiresVal  = addInfoRow(infoTop + rowH * 3,   "UI_PV_User_ExpiresIn", 0.95, 0.70, 0.30)
-    self.lblDistanceVal = addInfoRow(infoTop + rowH * 4,   "UI_PV_User_Distance",  0.70, 0.85, 0.95)
-
-    -- Renomear fica neste card, e nao na barra de acoes, por duas razoes: a
+    -- Renomear fica neste cartao, e nao na barra de acoes, por duas razoes: a
     -- barra ja tem cinco botoes espremidos, e aqui o botao fica logo abaixo do
     -- nome que ele muda.
-    local renameH = math.floor(24 * m.scale)
-    if renameH < 20 then renameH = 20 end
-    self.btnRename = ISButton:new(labelX, sh - renameH - PAD, sw - (PAD * 2), renameH,
-        getText("UI_PV_User_Rename"), self, self.onRenameClick)
-    self.btnRename.internal = "btnRename"
-    self.btnRename:initialise(); self.btnRename:instantiate()
-    self.btnRename.font = UIFont.NewSmall
-    PV.UI.ApplyButtonStyle(self.btnRename)
+    self.btnRename = PV.UI.Button(sx, sy + sh - renameH, sw, renameH,
+        getText("UI_PV_User_Rename"), self, self.onRenameClick,
+        { icon = "edit", internal = "btnRename" })
     self.btnRename:setEnable(false)
-    self.infoPanel:addChild(self.btnRename)
+    self.cardStats:addChild(self.btnRename)
 
-    -- ---- ALLOW LIST CARD ----
+    -- ========================================================
+    -- MEIO A DIREITA: liberados (abas)
+    -- ========================================================
     self.cardAllow = PV.UI.CardPanel:new(rightX, midY, rightW, midH, getText("UI_PV_Section_AllowList"))
     self.cardAllow:initialise(); self.cardAllow:instantiate()
     self:addChild(self.cardAllow)
 
-    
-local ax, ay, aw, ah = self.cardAllow:getInnerRect()
+    local ax, ay, aw, ah = self.cardAllow:getInnerRect()
 
--- Tabs inside "Allowed Players" (By Name / Safehouse / Faction)
-self.allowTab = "players"
-local tabH = math.floor(24 * m.scale)
-if tabH < 20 then tabH = 20 end
-local tabGap = math.floor(4 * m.scale)
-local tabUsable = aw - (tabGap * 2)
-local tabW = math.floor(tabUsable / 3)
-local tabExtra = tabUsable - (tabW * 3)
+    self.allowTab = self.allowTab or "players"
+    self.allowTabs = PV.UI.TabBar(ax, ay, aw)
+    self.allowTabs:setTabs({
+        { id = "players",   label = getText("UI_PV_AllowTab_ByName"),    icon = "user"  },
+        { id = "safehouse", label = getText("UI_PV_AllowTab_Safehouse"), icon = "home"  },
+        { id = "faction",   label = getText("UI_PV_AllowTab_Faction"),   icon = "users" },
+    })
+    self.allowTabs:setOnChange(self, function(owner, id) owner:setAllowTab(id) end)
+    self.cardAllow:addChild(self.allowTabs)
 
-local tx = ax
-local ty = ay
-local function addTab(titleKey, internal, wOverride)
-    local w = wOverride or tabW
-    local b = ISButton:new(tx, ty, w, tabH, getText(titleKey), self, self.onAllowTabClick)
-    b.internal = internal
-    b:initialise(); b:instantiate()
-    PV.UI.ApplyButtonStyle(b, (internal == "players") and "primary" or nil)
-    self.cardAllow:addChild(b)
-    tx = tx + w + tabGap
-    return b
-end
+    local tabH = self.allowTabs.height
+    local panelY = ay + tabH
+    local panelH = ah - tabH
 
-self.btnAllowTabPlayers   = addTab("UI_PV_AllowTab_ByName",    "players",   tabW)
-self.btnAllowTabSafehouse = addTab("UI_PV_AllowTab_Safehouse", "safehouse", tabW)
-self.btnAllowTabFaction   = addTab("UI_PV_AllowTab_Faction",   "faction",   tabW + tabExtra)
+    -- Cartao de conteudo logo abaixo da barra de abas (regra do kit).
+    local function groupPanel()
+        local p = ISPanel:new(ax, panelY, aw, panelH)
+        p.background = false
+        p.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
+        p.borderColor = { r = 0, g = 0, b = 0, a = 0 }
+        p:initialise(); p:instantiate()
+        return p
+    end
 
-local panelY = ay + tabH + GAP
-local panelH = ah - tabH - GAP
+    -- ---- ABA: por nome ----
+    self.allowPanelPlayers = groupPanel()
+    self.allowPanelPlayers.prerender = function(panel)
+        S.fill(panel, 0, 0, panel.width, panel.height, "card", "content")
+        S.outline(panel, 0, 0, panel.width, panel.height, "card", "border")
+    end
+    self.cardAllow:addChild(self.allowPanelPlayers)
 
--- ========================================================
--- TAB: By Name (existing list + add player)
--- ========================================================
-self.allowPanelPlayers = ISPanel:new(ax, panelY, aw, panelH)
-self.allowPanelPlayers.backgroundColor = { r=0, g=0, b=0, a=0 }
-self.allowPanelPlayers.borderColor = { r=0, g=0, b=0, a=0 }
-self.allowPanelPlayers:initialise(); self.allowPanelPlayers:instantiate()
-self.cardAllow:addChild(self.allowPanelPlayers)
+    local inPad = S.space.sm
+    local listH2 = panelH - btnH - (inPad * 2) - S.space.sm
+    self.listAllowList = ISScrollingListBox:new(inPad, inPad, aw - inPad * 2, listH2)   -- rzui-lint: ok (lista curta: liberados do veiculo)
+    self.listAllowList.onMouseDown      = self.allowListOnMouseDown
+    self.listAllowList.onRightMouseDown = self.allowListOnRightMouseDown
+    self.listAllowList:initialise(); self.listAllowList:instantiate()
+    PV.UI.ApplyListStyle(self.listAllowList)
+    self.listAllowList.doDrawItem = function(list, y, item, alt)
+        return PV.UI.DrawSimpleListItem(list, y, item, alt)
+    end
+    self.listAllowList.pvOwner = self
+    self.allowPanelPlayers:addChild(self.listAllowList)
 
-local listH2 = panelH - btnH - GAP
-self.listAllowList = ISScrollingListBox:new(0, 0, aw, listH2)
-self.listAllowList.onMouseDown      = self.allowListOnMouseDown
-self.listAllowList.onRightMouseDown = self.allowListOnRightMouseDown
-self.listAllowList:initialise(); self.listAllowList:instantiate()
-self.listAllowList:setFont(UIFont.NewSmall, 4)
-self.listAllowList.itemheight = rowH
-self.listAllowList.doDrawItem = function(list, y, item, alt)
-    return PV.UI.DrawSimpleListItem(list, y, item, alt)
-end
-PV.UI.ApplyListStyle(self.listAllowList)
-self.listAllowList.pvOwner = self
-self.allowPanelPlayers:addChild(self.listAllowList)
+    local addRowY = inPad + listH2 + S.space.sm
+    local addBtnW = math.floor(104 * S.scale)
+    local inputW  = aw - (inPad * 2) - addBtnW - S.space.sm
 
-local addRowY = listH2 + GAP
-local addBtnW = math.floor(96 * m.scale)
-local inputW  = aw - addBtnW - GAP
+    self.inputPlayerName = ISTextEntryBox:new("", inPad, addRowY, inputW, btnH)
+    self.inputPlayerName:initialise(); self.inputPlayerName:instantiate()
+    PV.UI.StyleTextEntry(self.inputPlayerName)
+    self.inputPlayerName:setMaxTextLength(32)
+    self.allowPanelPlayers:addChild(self.inputPlayerName)
 
-self.inputPlayerName = ISTextEntryBox:new("", 0, addRowY, inputW, btnH)
-self.inputPlayerName.font = UIFont.NewSmall
-self.inputPlayerName:initialise(); self.inputPlayerName:instantiate()
-self.inputPlayerName:setMaxTextLength(32)
-self.allowPanelPlayers:addChild(self.inputPlayerName)
+    self.btnAddPlayer = PV.UI.Button(inPad + inputW + S.space.sm, addRowY, addBtnW, btnH,
+        getText("IGUI_PV_AllowList_Add"), self, self.onAddPlayerClick,
+        { kind = "primary", icon = "plus", internal = "btnAdd" })
+    self.allowPanelPlayers:addChild(self.btnAddPlayer)
 
-self.btnAddPlayer = ISButton:new(inputW + GAP, addRowY, addBtnW, btnH, getText("IGUI_PV_AllowList_Add"), self, self.onAddPlayerClick)
-self.btnAddPlayer.internal = "btnAdd"
-self.btnAddPlayer:initialise(); self.btnAddPlayer:instantiate()
-PV.UI.ApplyButtonStyle(self.btnAddPlayer, "success")
-self.allowPanelPlayers:addChild(self.btnAddPlayer)
+    -- ---- ABAS: safehouse e faccao ----
+    local toggleW = math.floor(104 * S.scale)
 
--- ========================================================
--- TAB: Safehouse (all powers)
--- ========================================================
-self.allowPanelSafehouse = ISPanel:new(ax, panelY, aw, panelH)
-self.allowPanelSafehouse.backgroundColor = { r=0, g=0, b=0, a=0 }
-self.allowPanelSafehouse.borderColor = { r=0, g=0, b=0, a=0 }
-self.allowPanelSafehouse:initialise(); self.allowPanelSafehouse:instantiate()
-self.allowPanelSafehouse.prerender = function(panel)
-    local bg = c.listAltBg
-    panel:drawRect(0, 0, panel.width, panel.height, 0.55, bg.r, bg.g, bg.b)
-    panel:drawRectBorder(0, 0, panel.width, panel.height, 1, c.cardBorder.r, c.cardBorder.g, c.cardBorder.b)
-end
-self.cardAllow:addChild(self.allowPanelSafehouse)
+    --- Monta uma aba de grupo: duas linhas (acesso e interior de RV), cada uma
+    --- com o rotulo a esquerda e o botao de estado a direita.
+    local function buildGroupTab(labelKeyMain, labelKeyRV, handlerMain, handlerRV)
+        local panel = groupPanel()
+        local rows = {
+            { label = getText(labelKeyMain) },
+            { label = getText(labelKeyRV) },
+        }
+        panel.prerender = function(p)
+            S.fill(p, 0, 0, p.width, p.height, "card", "content")
+            S.outline(p, 0, 0, p.width, p.height, "card", "border")
+            local y = inPad
+            for i = 1, #rows do
+                S.text(p, S.truncate(rows[i].label, p.width - toggleW - (inPad * 2) - S.space.sm, "body"),
+                    inPad, y + math.floor((btnH - S.fontH.body) / 2), "text", "body")
+                y = y + btnH + S.space.sm
+            end
+        end
+        self.cardAllow:addChild(panel)
 
-local padIn = PAD
-local toggleW = math.floor(92 * m.scale)
+        local btnMain = PV.UI.Button(aw - toggleW - inPad, inPad, toggleW, btnH,
+            getText("UI_PV_Toggle_Off"), self, handlerMain, { icon = "minus" })
+        panel:addChild(btnMain)
 
-self.lblAllowSafehouse = ISLabel:new(padIn, padIn, rowH, getText("UI_PV_AllowOpt_Safehouse"), c.text.r, c.text.g, c.text.b, 1, UIFont.NewSmall, true)
-self.lblAllowSafehouse:initialise(); self.lblAllowSafehouse:instantiate()
-self.allowPanelSafehouse:addChild(self.lblAllowSafehouse)
+        local btnRV = PV.UI.Button(aw - toggleW - inPad, inPad + btnH + S.space.sm, toggleW, btnH,
+            getText("UI_PV_Toggle_Off"), self, handlerRV, { icon = "minus" })
+        panel:addChild(btnRV)
 
-self.btnToggleSafehouse = ISButton:new(aw - toggleW - padIn, padIn, toggleW, btnH, getText("UI_PV_Toggle_Off"), self, self.onToggleSafehouseClick)
-self.btnToggleSafehouse.internal = "btnToggleSafehouse"
-self.btnToggleSafehouse:initialise(); self.btnToggleSafehouse:instantiate()
-PV.UI.ApplyButtonStyle(self.btnToggleSafehouse, "danger")
-self.allowPanelSafehouse:addChild(self.btnToggleSafehouse)
+        return panel, btnMain, btnRV
+    end
 
-self.lblSafehouseState = ISLabel:new(padIn, padIn + rowH + GAP, rowH, getText("UI_PV_Perms_State", getText("UI_PV_Toggle_Off")), c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-self.lblSafehouseState:initialise(); self.lblSafehouseState:instantiate()
-self.allowPanelSafehouse:addChild(self.lblSafehouseState)
+    self.allowPanelSafehouse, self.btnToggleSafehouse, self.btnToggleSafehouseRV =
+        buildGroupTab("UI_PV_AllowOpt_Safehouse", "UI_PV_AllowOpt_SafehouseRV",
+            self.onToggleSafehouseClick, self.onToggleSafehouseRVClick)
 
--- RV Interior access for Safehouse members
-local rvRowY = padIn + rowH + GAP + rowH + GAP
-self.lblAllowSafehouseRV = ISLabel:new(padIn, rvRowY, rowH, getText("UI_PV_AllowOpt_SafehouseRV"), c.text.r, c.text.g, c.text.b, 1, UIFont.NewSmall, true)
-self.lblAllowSafehouseRV:initialise(); self.lblAllowSafehouseRV:instantiate()
-self.allowPanelSafehouse:addChild(self.lblAllowSafehouseRV)
+    self.allowPanelFaction, self.btnToggleFaction, self.btnToggleFactionRV =
+        buildGroupTab("UI_PV_AllowOpt_Faction", "UI_PV_AllowOpt_FactionRV",
+            self.onToggleFactionClick, self.onToggleFactionRVClick)
 
-self.btnToggleSafehouseRV = ISButton:new(aw - toggleW - padIn, rvRowY, toggleW, btnH, getText("UI_PV_Toggle_Off"), self, self.onToggleSafehouseRVClick)
-self.btnToggleSafehouseRV.internal = "btnToggleSafehouseRV"
-self.btnToggleSafehouseRV:initialise(); self.btnToggleSafehouseRV:instantiate()
-PV.UI.ApplyButtonStyle(self.btnToggleSafehouseRV, "danger")
-self.allowPanelSafehouse:addChild(self.btnToggleSafehouseRV)
+    self:setAllowTab(self.allowTab)
 
-self.lblSafehouseRVState = ISLabel:new(padIn, rvRowY + rowH + GAP, rowH, getText("UI_PV_Perms_State", getText("UI_PV_Toggle_Off")), c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-self.lblSafehouseRVState:initialise(); self.lblSafehouseRVState:instantiate()
-self.allowPanelSafehouse:addChild(self.lblSafehouseRVState)
-
--- ========================================================
--- TAB: Faction (all powers)
--- ========================================================
-self.allowPanelFaction = ISPanel:new(ax, panelY, aw, panelH)
-self.allowPanelFaction.backgroundColor = { r=0, g=0, b=0, a=0 }
-self.allowPanelFaction.borderColor = { r=0, g=0, b=0, a=0 }
-self.allowPanelFaction:initialise(); self.allowPanelFaction:instantiate()
-self.allowPanelFaction.prerender = self.allowPanelSafehouse.prerender
-self.cardAllow:addChild(self.allowPanelFaction)
-
-self.lblAllowFaction = ISLabel:new(padIn, padIn, rowH, getText("UI_PV_AllowOpt_Faction"), c.text.r, c.text.g, c.text.b, 1, UIFont.NewSmall, true)
-self.lblAllowFaction:initialise(); self.lblAllowFaction:instantiate()
-self.allowPanelFaction:addChild(self.lblAllowFaction)
-
-self.btnToggleFaction = ISButton:new(aw - toggleW - padIn, padIn, toggleW, btnH, getText("UI_PV_Toggle_Off"), self, self.onToggleFactionClick)
-self.btnToggleFaction.internal = "btnToggleFaction"
-self.btnToggleFaction:initialise(); self.btnToggleFaction:instantiate()
-PV.UI.ApplyButtonStyle(self.btnToggleFaction, "danger")
-self.allowPanelFaction:addChild(self.btnToggleFaction)
-
-self.lblFactionState = ISLabel:new(padIn, padIn + rowH + GAP, rowH, getText("UI_PV_Perms_State", getText("UI_PV_Toggle_Off")), c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-self.lblFactionState:initialise(); self.lblFactionState:instantiate()
-self.allowPanelFaction:addChild(self.lblFactionState)
-
--- RV Interior access for Faction members
-local rvRowYF = padIn + rowH + GAP + rowH + GAP
-self.lblAllowFactionRV = ISLabel:new(padIn, rvRowYF, rowH, getText("UI_PV_AllowOpt_FactionRV"), c.text.r, c.text.g, c.text.b, 1, UIFont.NewSmall, true)
-self.lblAllowFactionRV:initialise(); self.lblAllowFactionRV:instantiate()
-self.allowPanelFaction:addChild(self.lblAllowFactionRV)
-
-self.btnToggleFactionRV = ISButton:new(aw - toggleW - padIn, rvRowYF, toggleW, btnH, getText("UI_PV_Toggle_Off"), self, self.onToggleFactionRVClick)
-self.btnToggleFactionRV.internal = "btnToggleFactionRV"
-self.btnToggleFactionRV:initialise(); self.btnToggleFactionRV:instantiate()
-PV.UI.ApplyButtonStyle(self.btnToggleFactionRV, "danger")
-self.allowPanelFaction:addChild(self.btnToggleFactionRV)
-
-self.lblFactionRVState = ISLabel:new(padIn, rvRowYF + rowH + GAP, rowH, getText("UI_PV_Perms_State", getText("UI_PV_Toggle_Off")), c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-self.lblFactionRVState:initialise(); self.lblFactionRVState:instantiate()
-self.allowPanelFaction:addChild(self.lblFactionRVState)
-
--- Apply default tab
-self:setAllowTab("players")
-
--- ========================================================
-    -- BOTTOM: Action buttons (fixed to stay inside the box)
+    -- ========================================================
+    -- BASE: barra de acoes
     -- ========================================================
     local actY = midY + midH + GAP
-    self.cardActions = PV.UI.CardPanel:new(PAD, actY, effectiveW - PAD * 2, actionH, getText("UI_PV_Section_Actions"))
+    self.cardActions = PV.UI.CardPanel:new(cx, actY, cw, actionH, nil)
     self.cardActions:initialise(); self.cardActions:instantiate()
     self:addChild(self.cardActions)
 
-    local bx, by, bw, bh = self.cardActions:getInnerRect()
-    local padBtn = math.floor(4 * m.scale)
-    local nBtns  = 5
-
-    -- Slightly smaller buttons + safe margin so they never bleed outside the card border
-    local actBtnH = math.floor(26 * m.scale)
-    if actBtnH < 22 then actBtnH = 22 end
-    local safe = 2
-
-    local usable = bw - (nBtns - 1) * padBtn - safe
+    local bx, by, bw = self.cardActions:getInnerRect()
+    local gap = S.space.sm
+    local nBtns = 5
+    local usable = bw - (nBtns - 1) * gap
     local baseW  = math.floor(usable / nBtns)
     local extra  = usable - (baseW * nBtns)
 
-    local x = bx + math.floor(safe / 2)
-    local yBtn = by + math.floor((bh - actBtnH) / 2)
+    local x = bx
     local btnIndex = 1
-    local function addBtn(label, internal, variant, handler)
+    local function addBtn(label, internal, kind, icon, handler)
         local wBtn = baseW
-        if btnIndex == nBtns then wBtn = baseW + extra end -- last button eats rounding
-        local btn = ISButton:new(x, yBtn, wBtn, actBtnH, label, self, handler)
-        btn.internal = internal
-        btn:initialise(); btn:instantiate()
-        PV.UI.ApplyButtonStyle(btn, variant)
+        if btnIndex == nBtns then wBtn = baseW + extra end
+        btnIndex = btnIndex + 1
+        local btn = PV.UI.Button(x, by, wBtn, btnH, label, self, handler,
+            { kind = kind, icon = icon, internal = internal, tooltip = label })
         btn:setEnable(false)
         self.cardActions:addChild(btn)
-        x = x + wBtn + padBtn
-        btnIndex = btnIndex + 1
+        x = x + wBtn + gap
         return btn
     end
 
-    self.btnUnclaim      = addBtn(getText("UI_PV_User_Unclaim"),       "btnUnclaim",      "danger",  self.onUnclaimClick)
-    self.btnTransfer     = addBtn(getText("UI_PV_User_Transfer"),      "btnTransfer",     "danger",  self.onTransferClick)
-    self.btnRemovePlayer = addBtn(getText("IGUI_PV_AllowList_Remove"), "btnRemovePlayer", "danger",  self.onRemovePlayerClick)
-    self.btnPlayerPerms  = addBtn(getText("UI_PV_User_Manage"),        "btnPlayerPerms",  "primary", self.onPlayerPermsClick)
-    self.btnPublicPerms  = addBtn(getText("IGUI_PV_PublicPerms"),      "btnPublicPerms",  "primary", self.onPublicPermsClick)
+    self.btnUnclaim      = addBtn(getText("UI_PV_User_Unclaim"),       "btnUnclaim",      "danger", "unlink", self.onUnclaimClick)
+    self.btnTransfer     = addBtn(getText("UI_PV_User_Transfer"),      "btnTransfer",     "danger", "swap",   self.onTransferClick)
+    self.btnRemovePlayer = addBtn(getText("IGUI_PV_AllowList_Remove"), "btnRemovePlayer", "danger", "minus",  self.onRemovePlayerClick)
+    self.btnPlayerPerms  = addBtn(getText("UI_PV_User_Manage"),        "btnPlayerPerms",  nil,      "user",   self.onPlayerPermsClick)
+    self.btnPublicPerms  = addBtn(getText("IGUI_PV_PublicPerms"),      "btnPublicPerms",  nil,      "users",  self.onPublicPermsClick)
 
-self:refreshList()
+    self:refreshList()
 end
 
-function PV.UI.UserManagerMain:render()
-    ISCollapsableWindow.render(self)
-end
+--- Status de protecao no pe do cartao de veiculos.
+function PV.UI.UserManagerMain:drawClaimStatus(panel)
+    local g = self.statusGeom
+    local st = self.claimStatus
+    if not (g and st) then return end
 
--- ============================================================
--- close
--- ============================================================
-function PV.UI.UserManagerMain:close()
-    -- Save current size/position before closing
-    local player = getPlayer and getPlayer()
-    if player then
-        local md = player:getModData()
-        md.PV_WindowSizes = md.PV_WindowSizes or {}
-        md.PV_WindowSizes.user = {
-            w = self.width,
-            h = self.height,
-            x = self.x,
-            y = self.y,
-            layoutVersion = USER_WINDOW_LAYOUT_VERSION,
-            screenW = getCore():getScreenWidth(),
-            screenH = getCore():getScreenHeight(),
-        }
+    local y = g.y
+    S.text(panel, S.truncate(st.count or "", g.w, "body"), g.x, y, "text", "body")
+    y = y + g.rowH
+    S.text(panel, S.truncate(st.role or "", g.w, "meta"), g.x, y, "label", "meta")
+    if st.hint then
+        y = y + g.metaH
+        S.text(panel, S.truncate(st.hint, g.w, "meta"), g.x, y, "dim", "meta")
     end
-    ISCollapsableWindow.close(self)
+end
+
+-- ============================================================
+-- Ciclo de vida
+-- ============================================================
+function PV.UI.UserManagerMain:saveWindowState()
+    local player = getPlayer and getPlayer()
+    if not player then return end
+    local md = player:getModData()
+    md.PV_WindowSizes = md.PV_WindowSizes or {}
+    md.PV_WindowSizes.user = {
+        w = self.width,
+        h = self.height,
+        x = self.x,
+        y = self.y,
+        layoutVersion = USER_WINDOW_LAYOUT_VERSION,
+        screenW = getCore():getScreenWidth(),
+        screenH = getCore():getScreenHeight(),
+    }
+end
+
+function PV.UI.UserManagerMain:close()
+    self:saveWindowState()
+    PV.UI.WindowBase.close(self)
     if self.subPanel  ~= nil then self.subPanel:close();  self.subPanel:removeFromUIManager();  self.subPanel  = nil end
     if self.modDialog ~= nil then self.modDialog:close(); self.modDialog:removeFromUIManager(); self.modDialog = nil end
     if PV.UI.UserInstance then PV.UI.UserInstance = nil end
@@ -1277,7 +1200,7 @@ function PV.UI.UserManagerMain:close()
 end
 
 function PV.UI.UserManagerMain:prerender()
-    -- B42: onResize() not reliably called by Java grip — detect here with debounce.
+    -- B42: o onResize() nao e chamado de forma confiavel pelo pegador do Java.
     local w, h = self.width, self.height
     if self._pvPrevW == nil then
         self._pvPrevW, self._pvPrevH = w, h
@@ -1293,91 +1216,58 @@ function PV.UI.UserManagerMain:prerender()
             if self.cardAllow    then self:removeChild(self.cardAllow);    self.cardAllow    = nil end
             if self.cardActions  then self:removeChild(self.cardActions);  self.cardActions  = nil end
             self:buildLayout()
-            local player = getPlayer and getPlayer()
-            if player then
-                local md = player:getModData()
-                md.PV_WindowSizes = md.PV_WindowSizes or {}
-                md.PV_WindowSizes.user = {
-                    w = w,
-                    h = h,
-                    x = self.x,
-                    y = self.y,
-                    layoutVersion = USER_WINDOW_LAYOUT_VERSION,
-                    screenW = getCore():getScreenWidth(),
-                    screenH = getCore():getScreenHeight(),
-                }
-            end
+            self:saveWindowState()
         end
     end
 
-    ISCollapsableWindow.prerender(self)
+    PV.UI.WindowBase.prerender(self)
 
     if not self.watermarkTexture then return end
+    if self.isCollapsed then return end
 
-    local pad = (PV.UI.Theme and PV.UI.Theme.metrics and PV.UI.Theme.metrics.pad) or 10
-    local contentX = pad
-    local contentY = PAD_TOP + pad
-    local contentW = self.width - (pad * 2)
-    local contentH = self.height - contentY - pad
+    local cx, cy, cw, ch = self:contentRect()
+    PV.UI.DrawCenteredWatermark(self, self.watermarkTexture, cx, cy, cw, ch, 0.07, 0.82)
+end
 
-    PV.UI.DrawCenteredWatermark(
-        self,
-        self.watermarkTexture,
-        contentX,
-        contentY,
-        contentW,
-        contentH,
-        0.09,
-        0.82,
-        { r = 1, g = 1, b = 1 }
-    )
+function PV.UI.UserManagerMain:render()
+    PV.UI.WindowBase.render(self)
+    PV.UI.DrawResizeGrip(self)
 end
 
 -- ============================================================
--- Constructor
+-- Construtor
 -- ============================================================
 function PV.UI.UserManagerMain:new(x, y, width, height)
-    local o = ISCollapsableWindow:new(x, y, width, height)
-    setmetatable(o, self)
-    self.__index      = self
-    o.showBackground  = true
-    local c = (PV.UI.Theme and PV.UI.Theme.colors) or {}
-    o.backgroundColor = c.windowBg or {r=0.08, g=0.08, b=0.10, a=0.97}
-    o.showBorder      = true
-    o.borderColor     = c.windowBorder or {r=0.55, g=0.15, b=0.15, a=1}
-    o.title           = getText("UI_PV_User_Title")
-    o.width           = width
-    o.height          = height
+    local o = PV.UI.WindowBase.new(self, x, y, width, height, getText("UI_PV_User_Title"))
     o.visibleTarget   = o
     o.moveWithMouse   = true
     o.pin             = true
     o.subPanel        = nil
     o.modDialog       = nil
+    o.info            = { car = "-", location = "-", claimed = "-", expires = "-", distance = "-" }
     o:setResizable(true)
-    o:setDrawFrame(true)
-    local s = (PV.UI.Theme and PV.UI.Theme.metrics and PV.UI.Theme.metrics.scale) or 1
-    o.minimumWidth  = math.floor(520 * s)
-    o.minimumHeight = math.floor(440 * s)
+    o.minimumWidth  = math.floor(560 * S.scale)
+    o.minimumHeight = userMinHeight()
     return o
 end
 
 -- ============================================================
--- Open singleton
+-- Abrir (instancia unica)
 -- ============================================================
 function PV.UI.OpenUserManager()
     if PV.UI.UserInstance ~= nil then PV.UI.UserInstance:close() end
     local screenW = getCore():getScreenWidth()
     local screenH = getCore():getScreenHeight()
-    local s    = (PV.UI.Theme and PV.UI.Theme.metrics and PV.UI.Theme.metrics.scale) or 1
-    local minW = math.floor(520 * s)
-    local minH = math.floor(440 * s)
+    local minW = math.floor(560 * S.scale)
+    local minH = math.min(userMinHeight(), screenH - 20)
     local defaults = PV_getUserWindowDefaults(screenW, screenH)
     local width = defaults.width
     local height = defaults.height
     local x = defaults.x
     local y = defaults.y
 
-    -- Restore last saved size/position if available
+    -- Retoma o tamanho e a posicao da ultima vez, se o layout for o mesmo e
+    -- couberem na tela.
     local player = getPlayer and getPlayer()
     if player then
         local md = player:getModData()

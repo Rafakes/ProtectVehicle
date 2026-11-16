@@ -18,6 +18,11 @@ Copie a pasta para `%USERPROFILE%\Zomboid\mods` ou assine o item na Steam Worksh
 Em servidor dedicado, o mod tem de estar na lista de mods do servidor; as opcoes
 ficam nas paginas **Protect Vehicle** e **Protect Vehicle - Documents** do Sandbox.
 
+A interface tem uma dependencia **opcional**: o kit de UI do servidor Refugio Z
+(`RZ_UIKit`). Com ele ativo, as janelas usam a moldura, as cores e os widgets do
+servidor; sem ele, o mod funciona igual e desenha o visual proprio. Nao e preciso
+assinar nada a mais - ver **Interface** abaixo.
+
 ## Como abrir os paineis
 
 - **Meus Veiculos Protegidos**: clique com o botao direito no chao ou pela tecla
@@ -30,6 +35,32 @@ ficam nas paginas **Protect Vehicle** e **Protect Vehicle - Documents** do Sandb
   no painel do dono. O rotulo mostra quantos avisos ainda nao foram lidos.
 - **Slots de protecao**: botao **Slots**, ao lado de Avisos. Mostra os limites
   e, se o servidor permitir, o aluguel de slots extras.
+
+## Interface
+
+As janelas seguem o padrao visual do servidor Refugio Z (kit `RZ_UIKit`): base
+escura neutra, cantos arredondados, grade de 4 px, quatro tamanhos de fonte e
+**vermelho so em detalhe** (a linha sob o titulo da janela, o indicador da aba
+ativa, a barra da linha selecionada, o contorno do botao principal e o aviso de
+"tem coisa nova" no botao de avisos). Verde e amarelo aparecem apenas como
+estado e sempre junto do texto: "Ligado"/"Desligado" nas permissoes, "Online" e
+"Expirado" na coluna de validade, a carencia dos slots.
+
+A dependencia e **soft**, feita como no RankingZ: o mod confere se o kit esta
+ativo, carrega o que precisa dele dentro de `pcall` e segue sem ele quando nao
+esta. Nada de `require=` no `mod.info`, porque o Project Zomboid remove o mod
+inteiro quando uma dependencia declarada nao resolve - e este mod e publico, nao
+exclusivo do servidor.
+
+Toda cor, fonte e espacamento sai de `UI/PV_UIStyle.lua`:
+
+- com o kit, os valores vem de `RZUI.T` e o desenho de `RZUI.Draw` (cantos
+  arredondados de verdade, botoes, abas, icones e toasts do kit);
+- sem o kit, as mesmas chamadas desenham reto, com a paleta de emergencia do
+  proprio arquivo - os arquivos de janela nao tem dois caminhos de codigo.
+
+Para mudar o tema, mexa em `PV_UIStyle.lua` (ou nos tokens do kit); nenhum
+arquivo de janela tem numero de cor ou fonte literal.
 
 ## Slots de protecao
 
@@ -318,7 +349,13 @@ Contents/mods/ProtectVehicle/42.20/media/
     PV_UnclaimAction.lua       timed action de desproteger
     PV_ISInventoryTransferAction.lua  container de veiculo
     PV_DocumentSystem.lua      documento/titulo no cliente
-    UI/                        painel do dono, admin, permissoes, avisos, slots
+    UI/PV_UIStyle.lua          estilo: tokens, cartao, botao, abas, moldura
+    UI/PV_UIShared.lua         distancia, direcao, idade da coordenada, corte
+    UI/PV_UserManagerMain.lua  painel do dono
+    UI/PV_AdminManagerMain.lua painel de admin
+    UI/PV_PermissionPanel.lua  permissoes de um veiculo
+    UI/PV_NoticesWindow.lua    caixa de avisos
+    UI/PV_SlotsWindow.lua      slots de protecao
   lua/server/
     PV_Server.lua              claim, unclaim, timeout, sweep, alertas
     PV_Notices.lua             caixa de avisos do dono

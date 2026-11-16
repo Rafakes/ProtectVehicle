@@ -13,23 +13,25 @@
 
     Os avisos sao marcados como lidos no FECHAR, nao no abrir: assim o
     destaque dos novos continua visivel enquanto o jogador le a lista.
+
+    Visual: padrao do servidor (ver PV_UIStyle.lua). O que ainda nao foi lido
+    leva a barra vermelha de 3 px a esquerda - o vermelho e so esse detalhe.
 --]]
 
 if not isClient() and isServer() then return end
 
-require "ISUI/ISCollapsableWindow"
 require "ISUI/ISScrollingListBox"
 require "ISUI/ISButton"
+require "ISUI/ISLabel"
 require "ISUI/ISModalDialog"
 require "UI/PV_UIShared"
 
 PV = PV or {}
 PV.UI = PV.UI or {}
 
-PV.UI.NoticesWindow = ISCollapsableWindow:derive("PV.UI.NoticesWindow")
+local S = PV.UI.S
 
-local FONT_HGT_SMALL = getTextManager():getFontHeight(UIFont.NewSmall)
-local PAD_TOP = FONT_HGT_SMALL + 1
+PV.UI.NoticesWindow = PV.UI.WindowBase:derive("PV.UI.NoticesWindow")
 
 -- ============================================================
 -- Monta a linha de um aviso
@@ -61,25 +63,20 @@ end
 -- Construcao
 -- ============================================================
 function PV.UI.NoticesWindow:createChildren()
-    ISCollapsableWindow.createChildren(self)
+    PV.UI.WindowBase.createChildren(self)
     self:buildLayout()
 end
 
 function PV.UI.NoticesWindow:buildLayout()
-    local theme = PV.UI.Theme
-    local c = theme.colors
-    local m = theme.metrics
+    local GAP = S.space.md
+    local btnH = S.btnH
+    local rowH = S.rowH("body")
 
-    local PAD = m.pad
-    local GAP = m.gap
-    local btnH = math.floor(28 * m.scale)
-    local rowH = FONT_HGT_SMALL + 8
+    local cx, cy, cw, ch = self:contentRect()
 
-    local contentY = PAD_TOP + PAD
-    local cardW = self.width - (PAD * 2)
-    local cardH = self.height - contentY - PAD
-
-    self.card = PV.UI.CardPanel:new(PAD, contentY, cardW, cardH, getText("UI_PV_Notice_Title"))
+    -- Sem titulo no cartao: a barra da janela ja diz "Avisos", e repetir
+    -- rouba uma linha de lista.
+    self.card = PV.UI.CardPanel:new(cx, cy, cw, ch, nil)
     self.card:initialise(); self.card:instantiate()
     self:addChild(self.card)
 
@@ -87,17 +84,15 @@ function PV.UI.NoticesWindow:buildLayout()
 
     local listH = ih - btnH - GAP
 
-    self.listNotices = ISScrollingListBox:new(ix, iy, iw, listH)
+    self.listNotices = ISScrollingListBox:new(ix, iy, iw, listH)   -- rzui-lint: ok (lista curta: caixa do jogador)
     self.listNotices:initialise(); self.listNotices:instantiate()
-    self.listNotices:setFont(UIFont.NewSmall, 4)
-    self.listNotices.itemheight = rowH
     self.listNotices.pvOwner = self
     PV.UI.ApplyListStyle(self.listNotices)
+    self.listNotices.itemheight = rowH
 
     -- Coluna de tempo a esquerda, texto a direita. A largura sai da medida das
     -- proprias chaves traduzidas: uma string fixa em portugues cortaria o
     -- texto em qualquer outro idioma.
-    local tm = getTextManager()
     local timeW = 0
     for _, sample in ipairs({
         getText("UI_PV_User_LocAge_Now"),
@@ -105,55 +100,60 @@ function PV.UI.NoticesWindow:buildLayout()
         getText("UI_PV_User_LocAge_Hour", "00"),
         getText("UI_PV_User_LocAge_Day", "000"),
     }) do
-        local w = tm:MeasureStringX(UIFont.NewSmall, sample)
+        local w = S.textW(sample, "meta")
         if w > timeW then timeW = w end
     end
-    timeW = timeW + 12
+    timeW = timeW + S.space.md
 
     self.listNotices.doDrawItem = function(list, y, item, alt)
         local h = list.itemheight
         local data = item.item
-
-        local isHover = (list.mouseoverselected == item.index)
-        local bg = alt and c.listAltBg or c.listBg
-        if isHover then bg = c.listHover end
-        list:drawRect(0, y, list:getWidth(), h, bg.a, bg.r, bg.g, bg.b)
-
         local unread = data and data.read ~= true
-        if unread then
-            -- Barra de acento marca o que o jogador ainda nao leu.
-            local a = c.accent
-            list:drawRect(0, y, 3, h, 1, a.r, a.g, a.b)
+
+        -- A barra de nao lido ocupa o mesmo lugar da barra de selecao: desenha
+        -- o fundo sem ela e pinta uma unica barra, para o alfa nao dobrar.
+        local w = list:getWidth()
+        local isSel = (list.selected == item.index)
+        local isHover = (list.mouseoverselected == item.index) and not isSel
+        if isSel then
+            S.fill(list, 0, y + 1, w, h - 2, "chip", "hover")
+        elseif isHover then
+            S.fill(list, 0, y + 1, w, h - 2, "chip", "hover", 0.5)
+        end
+        if unread or isSel then
+            S.rect(list, 0, y + 1, S.accentBar, h - 2, "accent")
         end
 
-        local textY = y + math.floor((h - FONT_HGT_SMALL) / 2)
-        local mut = c.textMuted
-        list:drawText(noticeAge(data), 10, textY, mut.r, mut.g, mut.b, 1, UIFont.NewSmall)
+        local tx = S.accentBar + S.space.sm
+        local textY = y + math.floor((h - S.fontH.body) / 2)
+        local metaY = y + math.floor((h - S.fontH.meta) / 2)
 
-        local col = unread and c.text or mut
-        local textX = 10 + timeW
-        local avail = list:getWidth() - textX - 10
-        local shown = PV.UI.TruncateText(item.text or "", avail, UIFont.NewSmall)
-        list:drawText(shown, textX, textY, col.r, col.g, col.b, 1, UIFont.NewSmall)
+        S.text(list, noticeAge(data), tx, metaY, "dim", "meta")
+
+        local textX = tx + timeW
+        local avail = w - textX - S.space.sm
+        S.text(list, S.truncate(item.text or "", avail, "body"), textX, textY,
+            unread and "text" or "label", "body")
 
         return y + h
     end
 
     self.card:addChild(self.listNotices)
 
-    -- Rodape: limpar a caixa.
+    -- Rodape: resumo a esquerda, limpar a caixa a direita.
     local btnY = iy + listH + GAP
-    local btnW = math.floor(120 * m.scale)
+    local btnW = math.floor(132 * S.scale)
+    local col = S.color("label")
 
-    self.lblEmpty = ISLabel:new(ix, btnY, btnH, "", c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
+    self.lblEmpty = ISLabel:new(ix, btnY + math.floor((btnH - rowH) / 2), rowH, "",
+        col.r, col.g, col.b, 1, S.font.body, true)
     self.lblEmpty:initialise(); self.lblEmpty:instantiate()
     self.card:addChild(self.lblEmpty)
+    self.summaryW = iw - btnW - GAP
 
-    self.btnClear = ISButton:new(ix + iw - btnW, btnY, btnW, btnH,
-        getText("UI_PV_Notice_Clear"), self, self.onClearClick)
-    self.btnClear.internal = "btnClear"
-    self.btnClear:initialise(); self.btnClear:instantiate()
-    PV.UI.ApplyButtonStyle(self.btnClear, "danger")
+    self.btnClear = PV.UI.Button(ix + iw - btnW, btnY, btnW, btnH,
+        getText("UI_PV_Notice_Clear"), self, self.onClearClick,
+        { kind = "danger", icon = "trash", internal = "btnClear" })
     self.card:addChild(self.btnClear)
 
     self:refreshList()
@@ -182,9 +182,10 @@ function PV.UI.NoticesWindow:refreshList()
 
     local total = #self.listNotices.items
     if self.lblEmpty then
-        self.lblEmpty:setName(total == 0
+        local txt = total == 0
             and getText("UI_PV_Notice_Empty")
-            or getText("UI_PV_Notice_Summary", tostring(total), tostring(unread)))
+            or getText("UI_PV_Notice_Summary", tostring(total), tostring(unread))
+        self.lblEmpty:setName(S.truncate(txt, self.summaryW or self.width, "body"))
     end
     if self.btnClear then self.btnClear:setEnable(total > 0) end
 end
@@ -230,16 +231,7 @@ function PV.UI.NoticesWindow:close()
 end
 
 function PV.UI.NoticesWindow:new(x, y, width, height)
-    local o = ISCollapsableWindow:new(x, y, width, height)
-    setmetatable(o, self)
-    self.__index = self
-
-    local c = PV.UI.Theme.colors
-    o.backgroundColor = { r = c.windowBg.r, g = c.windowBg.g, b = c.windowBg.b, a = c.windowBg.a }
-    o.borderColor = { r = c.windowBorder.r, g = c.windowBorder.g, b = c.windowBorder.b, a = 1 }
-    o.title = getText("UI_PV_Notice_Title")
-    o.resizable = false
-    o.drawFrame = true
+    local o = PV.UI.WindowBase.new(self, x, y, width, height, getText("UI_PV_Notice_Title"))
     o:setWantKeyEvents(true)
     return o
 end
@@ -252,9 +244,8 @@ function PV.UI.OpenNotices()
         return PV.UI.NoticesInstance
     end
 
-    local m = PV.UI.Theme.metrics
-    local w = math.floor(460 * m.scale)
-    local h = math.floor(360 * m.scale)
+    local w = math.floor(480 * S.scale)
+    local h = math.floor(380 * S.scale)
     local x = math.floor((getCore():getScreenWidth() - w) / 2)
     local y = math.floor((getCore():getScreenHeight() - h) / 2)
 

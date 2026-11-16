@@ -41,6 +41,7 @@
     "UI_PV_Admin_ConfirmUnclaim": "Remove protection for: %1?",
     "UI_PV_Section_Vehicles": "Vehicles",
     "UI_PV_User_ClaimCountLine": "Vehicles: %1/%2",
+    "UI_PV_User_ClaimLimitUnlimited": "∞",
     "UI_PV_User_RoleLine": "Role: %1",
     "UI_PV_User_ClaimUpgradeHint": "Become a Supporter for more slots!",
     "UI_PV_Section_Preview": "Preview",

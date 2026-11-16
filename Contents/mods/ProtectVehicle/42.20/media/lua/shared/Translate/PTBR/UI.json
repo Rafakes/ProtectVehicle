@@ -41,6 +41,7 @@
     "UI_PV_Admin_ConfirmUnclaim": "Remover a prote\u00e7\u00e3o de: %1?",
     "UI_PV_Section_Vehicles": "Ve\u00edculos",
     "UI_PV_User_ClaimCountLine": "Ve\u00edculos: %1/%2",
+    "UI_PV_User_ClaimLimitUnlimited": "∞",
     "UI_PV_User_RoleLine": "Cargo: %1",
     "UI_PV_User_ClaimUpgradeHint": "Torne-se Apoiador e ganhe mais vagas!",
     "UI_PV_Section_Preview": "Pr\u00e9-visualiza\u00e7\u00e3o",

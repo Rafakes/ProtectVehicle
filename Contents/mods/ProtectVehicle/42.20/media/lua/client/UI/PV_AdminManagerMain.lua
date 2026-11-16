@@ -1,26 +1,28 @@
 --[[
     ProtectVehicle - PV_AdminManagerMain.lua
-    Admin UI for global vehicle management.
-    Uses ISCollapsableWindow.
-    B42.14.x
-    
-    FIXED:
-    - Coordenadas agora aparecem corretamente (loc -> location)
-    - "Claimed On" agora aparece corretamente (date -> claimedDate)
-    - Botão "Go To" alterado para "Teleport"
-    - Botão "Locate" alterado para "Refresh Loc"
-    - Unclaim agora atualiza UI corretamente após remoção
+    Painel de administracao: todos os veiculos protegidos do servidor.
+
+    Lista o que esta no PV.dbByVehicleSQLID (o cliente admin recebe o DB pelo
+    sync do mod), filtra por dono e por veiculo e age sobre o selecionado. Toda
+    acao e um pedido ao servidor, que confere a permissao de novo.
+
+    Visual: padrao do servidor (ver PV_UIStyle.lua). As colunas sao cortadas com
+    "..." na largura de cada uma (em vez de recorte por stencil) e o estado da
+    coluna "Expira em" vem em cor de estado junto do texto.
+    B42.x
 --]]
 
 if not isClient() and isServer() then return end
 
+require "ISUI/ISScrollingListBox"
+require "ISUI/ISTextEntryBox"
+require "ISUI/ISModalDialog"
 require "UI/PV_UIShared"
 
 PV = PV or {}
 PV.UI = PV.UI or {}
 
-local FONT_HGT_SMALL = getTextManager():getFontHeight(UIFont.NewSmall)
-local PAD_TOP = FONT_HGT_SMALL + 1
+local S = PV.UI.S
 
 local function PV_getOwner(list)
     return list.pvOwner
@@ -29,11 +31,10 @@ local function PV_getOwner(list)
         or list.parent
 end
 
-
-PV.UI.AdminManagerMain = ISCollapsableWindow:derive("PV.UI.AdminManagerMain")
+PV.UI.AdminManagerMain = PV.UI.WindowBase:derive("PV.UI.AdminManagerMain")
 
 -- ============================================================
--- Custom list mouse down
+-- Lista: clique
 -- ============================================================
 function PV.UI.AdminManagerMain:listOnMouseDown(x, y)
     if #self.items == 0 then return end
@@ -54,10 +55,10 @@ function PV.UI.AdminManagerMain:listOnMouseDown(x, y)
 end
 
 -- ============================================================
--- Selection change
+-- Mudou a selecao
 -- ============================================================
 function PV.UI.AdminManagerMain:onSelectionChange()
-    -- Guard: buttons may not exist yet if createChildren hasn't completed
+    -- Os botoes podem ainda nao existir se createChildren nao terminou.
     if not self.btnLocate or not self.btnTpToVehicle or not self.btnUnclaim
     or not self.btnPermissions or not self.btnRebuild then return end
 
@@ -82,125 +83,78 @@ function PV.UI.AdminManagerMain:onSelectionChange()
 end
 
 -- ============================================================
--- Custom row renderer
+-- Colunas
+-- Cada coluna tem inicio e largura; o texto e cortado na largura, que e o que
+-- o padrao do servidor pede para coluna fixa.
 -- ============================================================
-function PV.UI.AdminManagerMain:drawRow(y, item, alt)
-    if y + self:getYScroll() + self.itemheight < 0 or
-       y + self:getYScroll() >= self.height then
-        return y + self.itemheight
-    end
-
-    local c = (PV.UI.Theme and PV.UI.Theme.colors) or {}
-    local h = self.itemheight
-    local w = self:getWidth()
-
-    local isSel = (self.selected == item.index)
-    local isHover = (self.mouseoverselected == item.index) and not isSel
-
-    local bg = c.listBg or {r=0.08, g=0.08, b=0.10, a=1}
-    if isSel and c.listSelected then bg = c.listSelected
-    elseif isHover and c.listHover then bg = c.listHover
-    elseif alt and c.listAltBg then bg = c.listAltBg end
-
-    self:drawRect(0, y, w, h, bg.a or 1, bg.r, bg.g, bg.b)
-    -- subtle row divider
-    if c.divider then
-        self:drawRect(0, y + h - 1, w, 1, 0.45, c.divider.r, c.divider.g, c.divider.b)
-    end
-
-    local a = 1
-    local xOff  = 8
-    local cols  = self.pvColumns or {}
-    local function colX(i)
-        local col = cols[i]
-        if type(col) == "table" and col.size then
-            return col.size
-        end
-        return w
-    end
-    local function colRange(i)
-        local s = colX(i)
-        local e = colX(i+1)
-        if e < s then e = s end
-        return s, e
-    end
-    local clipY  = math.max(0, y + self:getYScroll())
-    local clipY2 = math.min(self.height, y + self:getYScroll() + h)
-
-    -- Owner
-    local c0s, c0e = colRange(1)
-    self.javaObject:setStencilRect(c0s, clipY, c0e - c0s, clipY2 - clipY)
-    self:drawText(item.item.ownerID or "", c0s + xOff, y + 3, 1, 1, 1, a, self.font)
-    self:clearStencilRect()
-
-    -- SQLID
-    local c1s, c1e = colRange(2)
-    self.javaObject:setStencilRect(c1s, clipY, c1e - c1s, clipY2 - clipY)
-    self:drawText(tostring(item.item.sqlid or ""), c1s + xOff, y + 3, 1, 1, 1, a, self.font)
-    self:clearStencilRect()
-
-    -- Car model
-    local c2s, c2e = colRange(3)
-    self.javaObject:setStencilRect(c2s, clipY, c2e - c2s, clipY2 - clipY)
-    self:drawText(item.item.carName or "", c2s + xOff, y + 3, 1, 1, 1, a, self.font)
-    self:clearStencilRect()
-
-    -- Location (FIXED: location em vez de loc)
-    local c3s, c3e = colRange(4)
-    self.javaObject:setStencilRect(c3s, clipY, c3e - c3s, clipY2 - clipY)
-    self:drawText(item.item.location or "", c3s + xOff, y + 3, 1, 1, 1, a, self.font)
-    self:clearStencilRect()
-
-    -- Claim date (FIXED: claimedDate em vez de date)
-    local c4s, c4e = colRange(5)
-    self.javaObject:setStencilRect(c4s, clipY, c4e - c4s, clipY2 - clipY)
-    self:drawText(item.item.claimedDate or "", c4s + xOff, y + 3, 1, 1, 1, a, self.font)
-    self:clearStencilRect()
-
-    -- Expiry
-    local c5s, c5e = colRange(6)
-    self.javaObject:setStencilRect(c5s, clipY, c5e - c5s, clipY2 - clipY)
-    self:drawText(item.item.expiry or "", c5s + xOff, y + 3, 1, 1, 1, a, self.font)
-    self:clearStencilRect()
-
-    return y + h
-end
-
-function PV.UI.AdminManagerMain:listDrawText(str, x, y, r, g, b, a, font)
-    if self.javaObject ~= nil then
-        self.javaObject:DrawText(font or UIFont.NewSmall, tostring(str), x, y, r, g, b, a)
-    end
-end
+local COL_FRACTIONS = { 0.20, 0.14, 0.22, 0.15, 0.14, 0.15 }
 
 local function PV_makeAdminColumns(totalWidth)
-    local leftInset = 14
-    local rightInset = 12
-    local usable = math.max(0, totalWidth - leftInset - rightInset)
+    local inset = S.space.sm
+    local usable = math.max(0, totalWidth - inset * 2)
+    local cols = {}
+    local x = inset
+    for i = 1, #COL_FRACTIONS do
+        local w = math.floor(usable * COL_FRACTIONS[i])
+        if i == #COL_FRACTIONS then w = (inset + usable) - x end
+        cols[i] = { x = x, w = math.max(0, w - S.space.xs) }
+        x = x + w
+    end
+    return cols
+end
 
-    local ownerX  = leftInset
-    local idX     = leftInset + math.floor(usable * 0.20)
-    local carX    = leftInset + math.floor(usable * 0.34)
-    local locX    = leftInset + math.floor(usable * 0.56)
-    local dateX   = leftInset + math.floor(usable * 0.71)
-    local expiryX = leftInset + math.floor(usable * 0.85)
-    local endX    = totalWidth - rightInset
-
+local function PV_columnTitles()
     return {
-        {name="owner",  size=ownerX},
-        {name="id",     size=idX},
-        {name="car",    size=carX},
-        {name="loc",    size=locX},
-        {name="date",   size=dateX},
-        {name="expiry", size=expiryX},
-        {name="end",    size=endX},
+        getText("IGUI_PV_Admin_Col_Owner"),
+        getText("IGUI_PV_Admin_Col_ID"),
+        getText("IGUI_PV_Admin_Col_Car"),
+        getText("IGUI_PV_Admin_Col_Loc"),
+        getText("IGUI_PV_Admin_Col_Date"),
+        getText("IGUI_PV_Admin_Col_Expiry"),
     }
 end
 
 -- ============================================================
--- Filter
--- FIX: Em B42 o ISTextEntryBox.onTextChange é chamado como
---   onTextChange(widgetSelf)  - não passa o 'owner/target'.
---   Por isso usamos closures que capturam 'panel' (AdminManagerMain).
+-- Linha da lista
+-- ============================================================
+function PV.UI.AdminManagerMain:drawRow(y, item, alt)
+    local h = self.itemheight
+    if y + self:getYScroll() + h < 0 or y + self:getYScroll() >= self.height then
+        return y + h
+    end
+
+    local data = item and item.item
+    if not data then return y + h end
+
+    local w, isSel = PV.UI.DrawRowBackground(self, y, item.index, h)
+    local cols = self.pvColumns or {}
+    local ty = y + math.floor((h - S.fontH.body) / 2)
+    local base = isSel and "text" or "label"
+
+    local cells = {
+        { data.ownerID or "", base },
+        { tostring(data.sqlid or ""), base },
+        { data.carName or "", base },
+        { data.location or "", base },
+        { data.claimedDate or "", base },
+        { data.expiry or "", data.expiryColor or base },
+    }
+
+    for i = 1, #cells do
+        local col = cols[i]
+        if col and col.w > 0 then
+            S.text(self, S.truncate(cells[i][1], col.w, "body"), col.x, ty, cells[i][2], "body")
+        end
+    end
+
+    S.rect(self, 0, y + h - S.border, w, S.border, "border", 0.4)
+    return y + h
+end
+
+-- ============================================================
+-- Filtros
+-- Em B42 o ISTextEntryBox.onTextChange e chamado como onTextChange(widgetSelf)
+-- e nao passa o dono, por isso os closures abaixo capturam o painel.
 -- ============================================================
 local function PV_getTextEntryValue(entry)
     if not entry then return "" end
@@ -253,7 +207,7 @@ function PV.UI.AdminManagerMain:applyFilters()
 end
 
 -- ============================================================
--- Populate list from DB
+-- Carrega a lista do DB
 -- ============================================================
 function PV.UI.AdminManagerMain:initList()
     self.varData = {}
@@ -267,44 +221,45 @@ function PV.UI.AdminManagerMain:initList()
 
     local function calcExpiry(ownerID)
         if timeoutHours <= 0 then
-            return getText("IGUI_PV_Admin_Col_Expiry_Never"), false
+            return getText("IGUI_PV_Admin_Col_Expiry_Never"), nil
         end
         local pData   = PV.dbByPlayerID and PV.dbByPlayerID[ownerID]
         local logoff  = pData and pData.LastKnownLogoffTime or nil
         if not logoff then
-            return getText("IGUI_PV_Admin_Col_Expiry_Never"), false
+            return getText("IGUI_PV_Admin_Col_Expiry_Never"), nil
         end
         local expireAt  = logoff + timeoutHours * 3600
         local remaining = expireAt - now
         if remaining <= 0 then
-            return getText("IGUI_PV_Admin_Col_Expiry_Expired"), false
+            return getText("IGUI_PV_Admin_Col_Expiry_Expired"), "bad"
         end
         local expireDate = os.date("%d-%b-%y %H:%M", expireAt)
         local isOnline = (getPlayerByUsername and getPlayerByUsername(ownerID) ~= nil) or false
         if isOnline then
-            return getText("IGUI_PV_Admin_Col_Expiry_Online", expireDate), true
+            return getText("IGUI_PV_Admin_Col_Expiry_Online", expireDate), "good"
         end
-        return expireDate, false
+        -- Menos de um dia para expirar: atencao.
+        if remaining < 86400 then return expireDate, "warn" end
+        return expireDate, nil
     end
 
     local temp = {}
     for sqlid, data in pairs(PV.dbByVehicleSQLID) do
-        local rawModel = data.CarModel or ""
-        local carName  = PV.getEntryDisplayName(data)
+        local carName = PV.getEntryDisplayName(data)
         local loc = ""
         if data.LastLocationX and data.LastLocationY then
             loc = tostring(data.LastLocationX) .. ", " .. tostring(data.LastLocationY)
         end
         local claimedDate = data.ClaimDateTime and os.date("%d-%b-%y %H:%M", data.ClaimDateTime) or ""
-        local expiry, expiryOnline = calcExpiry(data.OwnerPlayerID or "")
+        local expiry, expiryColor = calcExpiry(data.OwnerPlayerID or "")
         table.insert(temp, {
-            sqlid         = sqlid,
-            ownerID       = data.OwnerPlayerID or "?",
-            carName       = carName,
-            location      = loc,  -- FIXED: Usando 'location' ao invés de 'loc'
-            claimedDate   = claimedDate,  -- FIXED: Usando 'claimedDate' ao invés de 'date'
-            expiry        = expiry,
-            expiryOnline  = expiryOnline,
+            sqlid        = sqlid,
+            ownerID      = data.OwnerPlayerID or "?",
+            carName      = carName,
+            location     = loc,
+            claimedDate  = claimedDate,
+            expiry       = expiry,
+            expiryColor  = expiryColor,
         })
     end
 
@@ -318,7 +273,7 @@ function PV.UI.AdminManagerMain:initList()
 end
 
 -- ============================================================
--- Button handler
+-- Botoes
 -- ============================================================
 function PV.UI.AdminManagerMain:btnOnClick(btn)
     if self.listData.selected < 1 or self.listData.selected > #self.listData.items then return end
@@ -352,7 +307,7 @@ function PV.UI.AdminManagerMain:btnOnClick(btn)
 
     elseif btn.internal == "btnRebuild" then
         sendClientCommand(getPlayer(), "ProtectVehicle", "adminRebuildDB", {})
-        getPlayer():setHaloNote(getText("IGUI_PV_Admin_RebuildSent"), 0.5, 1, 0.5, 300)
+        S.notify(getText("IGUI_PV_Admin_RebuildSent"), "good")
     end
 end
 
@@ -361,13 +316,11 @@ function PV.UI.AdminManagerMain:onConfirmUnclaim(btn)
     if self.listData.selected < 1 then return end
     local entry = self.listData.items[self.listData.selected].item
     if not entry then return end
-    
-    -- FIXED: Enviar comando unclaim
+
     sendClientCommand(getPlayer(), "ProtectVehicle", "unclaim", { sqlid = entry.sqlid })
-    
-    -- FIXED: Aguardar um frame para garantir que o servidor processa antes de atualizar UI
-    -- O servidor vai enviar o comando "removeVehicle" que vai limpar o DB e atualizar a UI
-    -- Mas precisamos limpar a seleção local imediatamente para evitar clicks duplicados
+
+    -- O servidor responde com "removeVehicle" e a lista se refaz; a selecao sai
+    -- agora para nao agir duas vezes sobre o mesmo item.
     self.listData.selected = 0
     self:onSelectionChange()
 end
@@ -376,13 +329,13 @@ end
 -- initialise / createChildren
 -- ============================================================
 function PV.UI.AdminManagerMain:initialise()
-    ISCollapsableWindow.initialise(self)
+    PV.UI.WindowBase.initialise(self)
 end
 
 function PV.UI.AdminManagerMain:blockForeignOwnerSearch()
-    -- BetterSafehouse injects an owner-search row into any admin-like window
-    -- with a teleport button. Mark this window as already handled and remove
-    -- any injected widgets if another mod raced ahead of us.
+    -- O BetterSafehouse injeta uma linha de busca de dono em qualquer janela
+    -- parecida com painel de admin que tenha botao de teleporte. Marcamos esta
+    -- como ja tratada e removemos o que outro mod tenha conseguido injetar.
     self._BS_ownerSearchInstalled = true
     self._BS_ownerSearchInstalling = nil
 
@@ -425,7 +378,7 @@ function PV.UI.AdminManagerMain:blockForeignOwnerSearch()
 end
 
 function PV.UI.AdminManagerMain:createChildren()
-    ISCollapsableWindow.createChildren(self)
+    PV.UI.WindowBase.createChildren(self)
     self:blockForeignOwnerSearch()
     self:buildLayout()
 end
@@ -433,192 +386,138 @@ end
 function PV.UI.AdminManagerMain:buildLayout()
     self:storeFilterState()
 
-    local tm    = getTextManager()
-    local theme = PV.UI.Theme
-    local c     = theme.colors
-    local m     = theme.metrics
+    local GAP = S.space.md
+    local cx, cy, cw, ch = self:contentRect()
 
-    local PAD = m.pad
-    local GAP = m.gap
+    local rowH      = S.rowH("body")
+    local btnH      = S.btnH
+    local filterH   = S.snap(S.fontH.body + S.space.sm)
+    local labelH    = S.rowH("meta")
 
-    -- Clamp to minimum without calling setWidth/setHeight (avoids breaking resize grip)
-    local effectiveW = math.max(self.width,  math.floor(600 * m.scale))
-    local effectiveH = math.max(self.height, math.floor(400 * m.scale))
-
-    local contentY = PAD_TOP + PAD
-    local contentH = effectiveH - contentY - PAD
-
-    -- Layout sizing (adaptive so buttons never get clipped)
-    local btnFont   = UIFont.NewSmall
-    local filterFont= UIFont.NewMedium
-    local filterH   = tm:getFontHeight(filterFont) + 4
-    local labelH    = tm:getFontHeight(UIFont.NewSmall)
-    local gapY      = math.floor(8 * m.scale)
-    local btnH      = tm:getFontHeight(btnFont) + math.floor(12 * m.scale)
-
-    -- CardPanel inner height = controlsH - (headerH + pad*2)
-    local minControlsH = (labelH + 4 + filterH + gapY + btnH) + m.headerH + (m.pad * 2) + 2
-    local controlsH = math.max(math.floor(132 * m.scale), minControlsH)
-
-    local minListH  = math.floor(220 * m.scale) -- list scrolls; allow smaller on low-res/UI scale
-    local listCardH = contentH - controlsH - GAP
-
-    if listCardH < minListH then
-        -- Keep controls readable; shrink the list instead.
-        controlsH = math.max(minControlsH, contentH - minListH - GAP)
-        listCardH = contentH - controlsH - GAP
-    end
-
-    -- Final clamp (never exceed available contentH)
-    local overflow = (listCardH + controlsH + GAP) - contentH
-    if overflow > 0 then
-        listCardH = math.max(math.floor(100 * m.scale), listCardH - overflow)
-    end
+    -- Cartao de controles: rotulo + caixa + fileira de botoes
+    local controlsH = PV.UI.CardPanel.heightFor(labelH + filterH + GAP + btnH)
+    local minListH  = PV.UI.CardPanel.heightFor(rowH * 4)
+    local listCardH = ch - controlsH - GAP
+    if listCardH < minListH then listCardH = minListH end
 
     -- ========================================================
-    -- LIST CARD
+    -- LISTA
     -- ========================================================
-    self.cardList = PV.UI.CardPanel:new(PAD, contentY, effectiveW - PAD * 2, listCardH, getText("UI_PV_Admin_Section_List"))
+    self.cardList = PV.UI.CardPanel:new(cx, cy, cw, listCardH, getText("UI_PV_Admin_Section_List"))
     self.cardList:initialise(); self.cardList:instantiate()
     self:addChild(self.cardList)
 
-    local colHeaderH = FONT_HGT_SMALL + 6
     local lx, ly, lw, lh = self.cardList:getInnerRect()
+    local colHeaderH = S.rowH("meta")
 
-    -- Place list lower so the column header row (drawn ABOVE the list) remains inside the card.
-    local listY = ly + colHeaderH + 2
-    local listH = lh - colHeaderH - 2
+    local listY = ly + colHeaderH
+    local listH = lh - colHeaderH
 
-    self.listData = ISScrollingListBox:new(lx, listY, lw, listH)
+    self.listData = ISScrollingListBox:new(lx, listY, lw, listH)   -- rzui-lint: ok (RZUI.List exige caminho sem o kit; proximo passo)
     self.listData:initialise(); self.listData:instantiate()
     self.listData.joypadParent = self
     self.listData.doDrawItem   = self.drawRow
     self.listData.onMouseDown  = self.listOnMouseDown
-    self.listData.drawText     = self.listDrawText
-    self.listData.drawBorder   = false
-    self.listData:setFont(UIFont.NewSmall, 4)
-    self.listData.itemheight   = tm:getFontHeight(UIFont.NewSmall) + 4
-
-    local w = lw
-    -- Define column positions manually to avoid B42.16 built-in header/search row
-    self.listData.drawColumns = false
-    self.listData.pvColumns = PV_makeAdminColumns(w)
-
-    self.listHeader = ISPanel:new(lx, ly, lw, colHeaderH)
-    self.listHeader:initialise()
-    self.listHeader:instantiate()
-    self.listHeader.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
-    self.listHeader.borderColor = { r = 0, g = 0, b = 0, a = 0 }
-    self.listHeader.prerender = function(panel)
-        ISPanel.prerender(panel)
-        local hdrColor = c.textMuted
-        local cols = self.listData and self.listData.pvColumns or {}
-        local titles = {
-            getText("IGUI_PV_Admin_Col_Owner"),
-            getText("IGUI_PV_Admin_Col_ID"),
-            getText("IGUI_PV_Admin_Col_Car"),
-            getText("IGUI_PV_Admin_Col_Loc"),
-            getText("IGUI_PV_Admin_Col_Date"),
-            getText("IGUI_PV_Admin_Col_Expiry"),
-        }
-
-        for i = 1, #titles do
-            local col = cols[i]
-            if col and col.size then
-                panel:drawText(titles[i], col.size, 2, hdrColor.r, hdrColor.g, hdrColor.b, 1, UIFont.NewSmall)
-            end
-        end
-
-        panel:drawRect(0, panel.height - 1, panel.width, 1, 0.45, c.divider.r, c.divider.g, c.divider.b)
-    end
-    self.cardList:addChild(self.listHeader)
-
     PV.UI.ApplyListStyle(self.listData)
     self.listData.pvOwner = self
+    -- Colunas proprias: o cabecalho e a busca embutidos do B42 ficam de fora.
+    self.listData.drawColumns = false
+    self.listData.pvColumns = PV_makeAdminColumns(lw)
+
+    -- Cabecalho das colunas, desenhado acima da lista mas dentro do cartao.
+    self.listHeader = ISPanel:new(lx, ly, lw, colHeaderH)
+    self.listHeader:initialise(); self.listHeader:instantiate()
+    self.listHeader.background = false
+    self.listHeader.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
+    self.listHeader.borderColor = { r = 0, g = 0, b = 0, a = 0 }
+    local win = self
+    self.listHeader.prerender = function(panel)
+        local cols = win.listData and win.listData.pvColumns or {}
+        local titles = PV_columnTitles()
+        local ty = math.floor((panel.height - S.fontH.meta) / 2)
+        for i = 1, #titles do
+            local col = cols[i]
+            if col and col.w > 0 then
+                S.text(panel, S.truncate(titles[i], col.w, "meta"), col.x, ty, "dim", "meta")
+            end
+        end
+        S.rect(panel, 0, panel.height - S.border, panel.width, S.border, "border", 0.8)
+    end
+    self.cardList:addChild(self.listHeader)
     self.cardList:addChild(self.listData)
 
     -- ========================================================
-    -- CONTROLS CARD (filters + buttons)
+    -- CONTROLES (filtros + acoes)
     -- ========================================================
-    local controlsY = contentY + listCardH + GAP
-    self.cardControls = PV.UI.CardPanel:new(PAD, controlsY, effectiveW - PAD * 2, controlsH, getText("UI_PV_Admin_Section_Controls"))
+    local controlsY = cy + listCardH + GAP
+    self.cardControls = PV.UI.CardPanel:new(cx, controlsY, cw, controlsH, getText("UI_PV_Admin_Section_Controls"))
     self.cardControls:initialise(); self.cardControls:instantiate()
     self:addChild(self.cardControls)
 
-    local cx, cy, cw, ch = self.cardControls:getInnerRect()
-    -- Uses filterH/btnH/btnFont from layout sizing above
+    local ccx, ccy, ccw = self.cardControls:getInnerRect()
 
-    -- Filter row
-    local groupGap  = math.floor(18 * m.scale)
-    local labelToBoxGap = 4
-    local groupsW   = math.max(0, cw - groupGap)
-    local group1W   = math.floor(groupsW / 2)
-    local group2W   = groupsW - group1W
-    local ownerText = getText("IGUI_PV_Admin_Filter_Owner")
-    local carText   = getText("IGUI_PV_Admin_Filter_Car")
-    local boxY = cy + labelH + labelToBoxGap
-    local box1W     = math.max(80, group1W)
-    local box2W     = math.max(80, group2W)
-    local ownerFilterText = self._filterOwnerText or ""
-    local carFilterText = self._filterCarText or ""
+    local groupGap = S.space.lg
+    local groupsW  = math.max(0, ccw - groupGap)
+    local group1W  = math.floor(groupsW / 2)
+    local group2W  = groupsW - group1W
+    local boxY     = ccy + labelH
 
-    local lblOwner = ISLabel:new(cx, cy, labelH, ownerText, c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-    lblOwner:initialise(); lblOwner:instantiate(); self.cardControls:addChild(lblOwner)
+    self.filterGeom = {
+        x1 = ccx, x2 = ccx + group1W + groupGap,
+        y = ccy, w1 = group1W, w2 = group2W,
+    }
+    self.cardControls.prerender = function(panel)
+        PV.UI.CardPanel.prerender(panel)
+        local g = win.filterGeom
+        if not g then return end
+        S.text(panel, S.truncate(getText("IGUI_PV_Admin_Filter_Owner"), g.w1, "meta"),
+            g.x1, g.y, "label", "meta")
+        S.text(panel, S.truncate(getText("IGUI_PV_Admin_Filter_Car"), g.w2, "meta"),
+            g.x2, g.y, "label", "meta")
+    end
 
-    self.textFilterOwner = ISTextEntryBox:new(ownerFilterText, cx, boxY, box1W, filterH)
-    self.textFilterOwner.font = UIFont.NewMedium
+    self.textFilterOwner = ISTextEntryBox:new(self._filterOwnerText or "", ccx, boxY, group1W, filterH)
     self.textFilterOwner:initialise(); self.textFilterOwner:instantiate()
+    PV.UI.StyleTextEntry(self.textFilterOwner)
     self.textFilterOwner.onTextChange = PV_buildFilterCallback(self)
     self.textFilterOwner:setClearButton(true)
     self.cardControls:addChild(self.textFilterOwner)
 
-    local lbl2X = cx + group1W + groupGap
-    local lblCar = ISLabel:new(lbl2X, cy, labelH, carText, c.textMuted.r, c.textMuted.g, c.textMuted.b, 1, UIFont.NewSmall, true)
-    lblCar:initialise(); lblCar:instantiate(); self.cardControls:addChild(lblCar)
-
-    self.textFilterCar = ISTextEntryBox:new(carFilterText, lbl2X, boxY, box2W, filterH)
-    self.textFilterCar.font = UIFont.NewMedium
+    self.textFilterCar = ISTextEntryBox:new(self._filterCarText or "",
+        ccx + group1W + groupGap, boxY, group2W, filterH)
     self.textFilterCar:initialise(); self.textFilterCar:instantiate()
+    PV.UI.StyleTextEntry(self.textFilterCar)
     self.textFilterCar.onTextChange = PV_buildFilterCallback(self)
     self.textFilterCar:setClearButton(true)
     self.cardControls:addChild(self.textFilterCar)
 
-    -- Buttons row
-    local btnY = boxY + filterH + gapY
-    local PAD_BTN = math.floor(8 * m.scale)
+    -- Fileira de acoes
+    local btnY = boxY + filterH + GAP
+    local gap = S.space.sm
     local nBtns = 5
-    local usable = cw - (nBtns - 1) * PAD_BTN
+    local usable = ccw - (nBtns - 1) * gap
     local baseW  = math.floor(usable / nBtns)
     local extra  = usable - (baseW * nBtns)
 
-    local bx = cx
+    local bx = ccx
     local btnIndex = 1
-    local function nextW()
+    local function addBtn(label, internal, kind, icon)
         local w = baseW
         if btnIndex == nBtns then w = baseW + extra end
         btnIndex = btnIndex + 1
-        return w
-    end
-
-    local function addBtn(label, internal, variant)
-        local w = nextW()
-        local b = ISButton:new(bx, btnY, w, btnH, label, self, self.btnOnClick)
-        b.internal = internal
-        b.font = btnFont
-        b:initialise(); b:instantiate()
-        PV.UI.ApplyButtonStyle(b, variant)
+        local b = PV.UI.Button(bx, btnY, w, btnH, label, self, self.btnOnClick,
+            { kind = kind, icon = icon, internal = internal, tooltip = label })
         b:setEnable(false)
         self.cardControls:addChild(b)
-        bx = bx + w + PAD_BTN
+        bx = bx + w + gap
         return b
     end
 
-    -- FIXED: Textos alterados conforme solicitado
-    self.btnLocate      = addBtn("Refresh Loc",  "btnLocate",      "primary")  -- Alterado de "Locate"
-    self.btnTpToVehicle = addBtn("Teleport", "btnTpToVehicle", "primary")  -- Alterado de "Go To"
-    self.btnUnclaim     = addBtn(getText("IGUI_PV_Admin_ForceUnclaim"),      "btnUnclaim",     "danger")
-    self.btnPermissions = addBtn(getText("IGUI_PV_Admin_Permissions"),       "btnPermissions", "primary")
-    self.btnRebuild     = addBtn(getText("IGUI_PV_Admin_Rebuild"),           "btnRebuild",     "success")
+    self.btnLocate      = addBtn(getText("IGUI_PV_Admin_Locate"),             "btnLocate",      nil,       "refresh")
+    self.btnTpToVehicle = addBtn(getText("IGUI_PV_Admin_TeleportToVehicle"),  "btnTpToVehicle", nil,       "map_pin")
+    self.btnUnclaim     = addBtn(getText("IGUI_PV_Admin_ForceUnclaim"),       "btnUnclaim",     "danger",  "unlink")
+    self.btnPermissions = addBtn(getText("IGUI_PV_Admin_Permissions"),        "btnPermissions", nil,       "lock")
+    self.btnRebuild     = addBtn(getText("IGUI_PV_Admin_Rebuild"),            "btnRebuild",     "primary", "wrench")
     self.btnRebuild:setEnable(true)
 
     self:initList()
@@ -626,15 +525,17 @@ function PV.UI.AdminManagerMain:buildLayout()
     self:blockForeignOwnerSearch()
 end
 
-function PV.UI.AdminManagerMain:close()
-    -- Save current size/position before closing
+function PV.UI.AdminManagerMain:saveWindowState()
     local player = getPlayer and getPlayer()
-    if player then
-        local md = player:getModData()
-        md.PV_WindowSizes = md.PV_WindowSizes or {}
-        md.PV_WindowSizes.admin = { w = self.width, h = self.height, x = self.x, y = self.y }
-    end
-    ISCollapsableWindow.close(self)
+    if not player then return end
+    local md = player:getModData()
+    md.PV_WindowSizes = md.PV_WindowSizes or {}
+    md.PV_WindowSizes.admin = { w = self.width, h = self.height, x = self.x, y = self.y }
+end
+
+function PV.UI.AdminManagerMain:close()
+    self:saveWindowState()
+    PV.UI.WindowBase.close(self)
     if self.subPanel  ~= nil then self.subPanel:close();  self.subPanel:removeFromUIManager();  self.subPanel  = nil end
     if self.modDialog ~= nil then self.modDialog:close(); self.modDialog:removeFromUIManager(); self.modDialog = nil end
     if PV.UI.AdminInstance then PV.UI.AdminInstance = nil end
@@ -644,11 +545,10 @@ end
 function PV.UI.AdminManagerMain:prerender()
     self:blockForeignOwnerSearch()
 
-    -- B42: onResize() is not reliably called by the Java grip.
-    -- Detect size changes here and rebuild layout after 2 stable frames (debounce).
+    -- B42: o onResize() nao e chamado de forma confiavel pelo pegador do Java.
+    -- Detectamos a mudanca aqui e remontamos depois de 2 quadros estaveis.
     local w, h = self.width, self.height
     if self._pvPrevW == nil then
-        -- First frame: just record, do not rebuild
         self._pvPrevW, self._pvPrevH = w, h
     elseif w ~= self._pvPrevW or h ~= self._pvPrevH then
         self._pvPrevW, self._pvPrevH = w, h
@@ -660,34 +560,23 @@ function PV.UI.AdminManagerMain:prerender()
             if self.cardList     then self:removeChild(self.cardList);     self.cardList     = nil end
             if self.cardControls then self:removeChild(self.cardControls); self.cardControls = nil end
             self:buildLayout()
-            local player = getPlayer and getPlayer()
-            if player then
-                local md = player:getModData()
-                md.PV_WindowSizes = md.PV_WindowSizes or {}
-                md.PV_WindowSizes.admin = { w = w, h = h, x = self.x, y = self.y }
-            end
+            self:saveWindowState()
         end
     end
 
-    ISCollapsableWindow.prerender(self)
+    PV.UI.WindowBase.prerender(self)
 end
-function PV.UI.AdminManagerMain:render()    ISCollapsableWindow.render(self)    end
+
+function PV.UI.AdminManagerMain:render()
+    PV.UI.WindowBase.render(self)
+    PV.UI.DrawResizeGrip(self)
+end
 
 -- ============================================================
--- Constructor
+-- Construtor
 -- ============================================================
 function PV.UI.AdminManagerMain:new(x, y, width, height)
-    local o = ISCollapsableWindow:new(x, y, width, height)
-    setmetatable(o, self)
-    self.__index      = self
-    o.showBackground  = true
-    local c = (PV.UI.Theme and PV.UI.Theme.colors) or {}
-    o.backgroundColor = c.windowBg or {r=0.08, g=0.08, b=0.10, a=0.97}
-    o.showBorder      = true
-    o.borderColor     = c.windowBorder or {r=0.55, g=0.15, b=0.15, a=1}
-    o.title           = getText("IGUI_PV_Admin_Title")
-    o.width           = width
-    o.height          = height
+    local o = PV.UI.WindowBase.new(self, x, y, width, height, getText("IGUI_PV_Admin_Title"))
     o.visibleTarget   = o
     o.moveWithMouse   = true
     o.pin             = true
@@ -696,10 +585,8 @@ function PV.UI.AdminManagerMain:new(x, y, width, height)
     o.modDialog       = nil
     o._BS_ownerSearchInstalled = true
     o:setResizable(true)
-    o:setDrawFrame(true)
-    local s = (PV.UI.Theme and PV.UI.Theme.metrics and PV.UI.Theme.metrics.scale) or 1
-    o.minimumWidth  = math.floor(600 * s)
-    o.minimumHeight = math.floor(400 * s)
+    o.minimumWidth  = math.floor(680 * S.scale)
+    o.minimumHeight = math.floor(440 * S.scale)
     return o
 end
 
@@ -708,17 +595,16 @@ function PV.UI.OpenAdminManager()
     local screenW = getCore():getScreenWidth()
     local screenH = getCore():getScreenHeight()
 
-    local s = (PV.UI.Theme and PV.UI.Theme.metrics and PV.UI.Theme.metrics.scale) or 1
-    local minW = math.floor(600 * s)
-    local minH = math.floor(400 * s)
+    local minW = math.floor(680 * S.scale)
+    local minH = math.floor(440 * S.scale)
 
     local width  = math.min(1100, screenW - 40)
     local height = math.min(700, screenH - 60)
     if height < 500 then height = math.max(480, screenH - 40) end
-    local x = screenW / 2 - width  / 2
-    local y = math.max(20, screenH / 2 - height / 2)
+    local x = math.floor(screenW / 2 - width  / 2)
+    local y = math.max(20, math.floor(screenH / 2 - height / 2))
 
-    -- Restore last saved size/position if available
+    -- Retoma o tamanho e a posicao da ultima vez, se couberem na tela.
     local player = getPlayer and getPlayer()
     if player then
         local saved = player:getModData().PV_WindowSizes and player:getModData().PV_WindowSizes.admin
