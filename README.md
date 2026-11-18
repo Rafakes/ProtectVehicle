@@ -374,6 +374,12 @@ separada de proposito: `PV.getClaimCount` conta toda chave de
 `PVByPlayerID[jogador]` que nao seja um dos dois campos de horario, entao
 guardar aviso ou aluguel ali faria cada um contar como um veiculo protegido.
 
+Os Titulos ficam em `PVDocuments` (dados leves, baixados pelo cliente no login)
+e os snapshots completos dos veiculos em `PVDocSnapshots`, que o cliente nunca
+pede. Um pacote de ModData global acima de cerca de 1 MB chega cortado e o
+cliente descarta a tabela inteira. O servidor move os snapshots antigos para a
+chave nova ao iniciar. Teste: `python tools/test_pv_doc_snapshots_offline.py`.
+
 ## Autoria
 
 Todos os commits deste repositorio sao assinados (selo **Verified** no GitHub)

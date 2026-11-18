@@ -51,6 +51,14 @@ function PV.InitDB()
         print("[PV] PV_DocMeta: nova chave criada.")
     end
 
+    -- Tira os snapshots de PVDocuments (a chave que o cliente baixa no login).
+    local okDocs, movedDocs = pcall(PV.migrateDocumentSnapshots)
+    if not okDocs then
+        print("[PV] PVDocSnapshots: falha na migracao: " .. tostring(movedDocs))
+    elseif movedDocs > 0 then
+        print("[PV] PVDocSnapshots: " .. tostring(movedDocs) .. " snapshot(s) migrado(s).")
+    end
+
     PV.dbByVehicleSQLID = ModData.get("PVByVehicleSQLID")
     PV.dbByPlayerID     = ModData.get("PVByPlayerID")
 

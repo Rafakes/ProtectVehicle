@@ -2093,7 +2093,7 @@ local function PV_handleSpawnFromDoc(player, args)
 
     -- 6. Spawn the vehicle
     local scriptName = docEntry.scriptName or md.PV_ScriptName
-    local snapshot   = docEntry.snapshot or md.PV_Snapshot
+    local snapshot   = PV.getDocumentSnapshot(docId) or docEntry.snapshot or md.PV_Snapshot
     local vehicleName = docEntry.vehicleName or md.PV_VehicleName or scriptName
     if not scriptName or not snapshot then
         PV.Log.writeGlobal(
