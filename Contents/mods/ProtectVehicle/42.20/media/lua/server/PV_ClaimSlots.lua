@@ -336,6 +336,11 @@ function PV.Slots.buildPayload(playerObj)
         rented     = PV.Slots.rentedSlots(username),
         grace      = grace,
         graceUntil = (grace > 0 and rec and tonumber(rec.GraceUntil)) or nil,
+        -- Prazo de carencia da config, para o aviso "o que acontece no vencimento".
+        graceHours = math.floor(PV.Slots.graceSeconds() / 3600),
+        -- Prazo de inatividade da protecao: NAO e afetado pelo aluguel, e o
+        -- painel avisa isso para ninguem achar que o slot pago segura o carro.
+        claimTimeoutHours = tonumber(sv and sv.ClaimTimeoutHours) or 0,
         used       = countOwned(username),
         maxRented  = PV.Slots.maxRented(),
         days       = PV.Slots.rentDays(),

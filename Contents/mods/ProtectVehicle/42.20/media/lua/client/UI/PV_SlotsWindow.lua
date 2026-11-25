@@ -39,8 +39,118 @@ PV.UI.SlotsWindow = PV.UI.WindowBase:derive("PV.UI.SlotsWindow")
 -- acrescenta a faixa do titulo e o padding).
 -- ============================================================
 local LIST_ROWS = 3   -- linhas de aluguel visiveis sem apertar a janela
+local WIN_W = 560     -- largura da janela antes da escala da fonte
 
-local function layoutMetrics()
+-- ============================================================
+-- Aviso de vencimento (coluna da direita do cartao "Alugar")
+--
+-- O jogador precisa saber, ANTES de alugar, o que acontece se nao renovar:
+-- carencia de SlotGraceHours e depois o veiculo protegido mais recente perde
+-- a protecao (ver PV_ClaimSlots.lua). O texto quebra em linhas; a altura do
+-- cartao e reservada com o pior caso de horas (3 digitos) para nunca vazar.
+-- ============================================================
+local function noticeBody(hours)
+    hours = tonumber(hours) or 24
+    if hours <= 0 then return getText("UI_PV_Slots_ExpiryNowBody") end
+    return getText("UI_PV_Slots_ExpiryBody", tostring(math.floor(hours)))
+end
+
+--- Horas em texto curto: dias inteiros viram "12 dias", o resto "30 h".
+local function durationText(hours)
+    hours = math.floor(tonumber(hours) or 0)
+    if hours >= 24 and hours % 24 == 0 then
+        local d = hours / 24
+        if d == 1 then return getText("UI_PV_Slots_OneDay") end
+        return getText("UI_PV_Slots_NDays", tostring(d))
+    end
+    return getText("UI_PV_Slots_NHours", tostring(hours))
+end
+
+--- Prazo de inatividade (ClaimTimeoutHours). Vem no payload; sem ele (servidor
+--- antigo) cai no sandbox sincronizado com o cliente.
+local function claimTimeoutHours(s)
+    local h = s and tonumber(s.claimTimeoutHours)
+    if h == nil then
+        local sv = SandboxVars and SandboxVars.ProtectVehicle
+        h = tonumber(sv and sv.ClaimTimeoutHours) or 0
+    end
+    return h
+end
+
+--- Os blocos do aviso, na ordem em que aparecem: { titulo, corpo }.
+--- O de inatividade existe porque o jogador tende a achar que pagar o slot
+--- segura o carro mesmo sem entrar no servidor, e nao segura: o prazo de
+--- ClaimTimeoutHours conta do ultimo logoff e ignora o aluguel.
+--- `worst` = true monta com os maiores numeros possiveis, para reservar altura.
+local function noticeBlocks(s, worst)
+    local blocks = {
+        { getText("UI_PV_Slots_ExpiryTitle"), noticeBody(worst and 168 or (s and s.graceHours)) },
+    }
+    local timeout = worst and 99999 or claimTimeoutHours(s)
+    if timeout > 0 then
+        blocks[#blocks + 1] = { getText("UI_PV_Slots_InactiveTitle"),
+            getText("UI_PV_Slots_InactiveBody", worst and getText("UI_PV_Slots_NDays", "999") or durationText(timeout)) }
+    end
+    return blocks
+end
+
+--- Quebra `str` em linhas de no maximo `maxW` px (palavra inteira).
+local function wrapText(str, maxW, fontName)
+    local lines, cur = {}, ""
+    for word in tostring(str or ""):gmatch("%S+") do
+        local try = (cur == "") and word or (cur .. " " .. word)
+        if cur ~= "" and S.textW(try, fontName) > maxW then
+            lines[#lines + 1] = cur
+            cur = word
+        else
+            cur = try
+        end
+    end
+    if cur ~= "" then lines[#lines + 1] = cur end
+    for i = 1, #lines do lines[i] = S.truncate(lines[i], maxW, fontName) end
+    return lines
+end
+
+--- Onde fica cada coisa dentro do cartao "Alugar", a partir da largura
+--- interna `bw`. Usada no calculo da altura e no desenho, para os dois
+--- concordarem. Sem largura para a coluna, o aviso desce para baixo dos botoes.
+local function buyGeometry(bw)
+    local G = {}
+    local gap = S.space.md
+
+    G.btnW = math.floor(160 * S.scale)
+    if G.btnW > math.floor(bw * 0.5) then G.btnW = math.floor(bw * 0.5) end
+    G.labelX = G.btnW + gap
+
+    -- Coluna do preco medida com o maior valor plausivel.
+    local priceW = S.textW(getText("UI_PV_Slots_RentPrice", "00000 zPoints", "30"), "body")
+    G.labelW = priceW
+
+    G.noticeX = G.labelX + priceW + gap * 2
+    G.noticeW = bw - G.noticeX
+    G.side = G.noticeW >= math.floor(150 * S.scale)
+    if not G.side then
+        G.labelW = bw - G.labelX
+        G.noticeX = 0
+        G.noticeW = bw
+    end
+    G.dividerX = G.labelX + priceW + gap
+
+    G.lineH = S.fontH.body + 2
+    return G
+end
+
+--- Altura do aviso (titulo + corpo quebrado de cada bloco) na largura da geometria.
+local function noticeHeight(G, blocks)
+    local h = 0
+    for i, b in ipairs(blocks) do
+        if i > 1 then h = h + S.space.md end
+        h = h + S.snap(S.fontH.body + S.space.xs) + (#wrapText(b[2], G.noticeW, "body") * G.lineH)
+    end
+    return h
+end
+
+local function layoutMetrics(winW)
     local L = {}
 
     L.gap       = S.space.md
@@ -52,8 +162,14 @@ local function layoutMetrics()
 
     -- 1. Seu limite: manchete + 3 linhas + chip de carencia
     L.limitH = PV.UI.CardPanel.heightFor(L.headlineH + S.space.xs + (L.rowH * 3) + L.chipH)
-    -- 2. Alugar: 2 botoes + nota
-    L.buyH   = PV.UI.CardPanel.heightFor((L.btnH * 2) + S.space.xs + L.gap + L.rowH)
+    -- 2. Alugar: 2 botoes + nota, com o aviso de vencimento ao lado (ou
+    --    embaixo, se a janela for estreita demais para a coluna)
+    local btnsH = (L.btnH * 2) + S.space.xs + L.gap + L.rowH
+    local bw = (winW or math.floor(WIN_W * S.scale)) - (2 * S.padWindow) - (2 * S.pad)
+    local G = buyGeometry(bw)
+    local nH = noticeHeight(G, noticeBlocks(nil, true))
+    local buyInner = G.side and math.max(btnsH, nH) or (btnsH + L.gap + nH)
+    L.buyH   = PV.UI.CardPanel.heightFor(buyInner)
     -- 3. Meus alugueis: altura desejada; a real sai do que sobrar na janela
     L.listH  = PV.UI.CardPanel.heightFor(L.lineH * LIST_ROWS)
 
@@ -107,7 +223,7 @@ function PV.UI.SlotsWindow:createChildren()
 end
 
 function PV.UI.SlotsWindow:buildLayout()
-    local L = layoutMetrics()
+    local L = layoutMetrics(self.width)
     local GAP = L.gap
 
     self.L = L
@@ -141,16 +257,23 @@ function PV.UI.SlotsWindow:buildLayout()
         win:drawBuy(panel)
     end
 
-    local bx, by, bw = self.cardBuy:getInnerRect()
-    local buyBtnW = math.floor(160 * S.scale)
-    if buyBtnW > math.floor(bw * 0.5) then buyBtnW = math.floor(bw * 0.5) end
+    local bx, by, bw, bh = self.cardBuy:getInnerRect()
+    local G = buyGeometry(bw)
+    local buyBtnW = G.btnW
+    local btnsBottom = by + (L.btnH * 2) + S.space.xs
 
     self.buyGeom = {
-        x = bx, y = by, btnW = buyBtnW,
-        labelX = bx + buyBtnW + GAP,
-        labelW = bw - buyBtnW - GAP,
-        noteY = by + (L.btnH * 2) + S.space.xs + GAP,
-        noteW = bw,
+        x = bx, y = by, h = bh, btnW = buyBtnW,
+        labelX = bx + G.labelX,
+        labelW = G.labelW,
+        noteY = btnsBottom + GAP,
+        noteW = G.side and (G.dividerX - GAP) or bw,
+        side = G.side,
+        dividerX = bx + G.dividerX,
+        noticeX = bx + G.noticeX,
+        noticeY = G.side and by or (btnsBottom + GAP + L.rowH + GAP),
+        noticeW = G.noticeW,
+        lineH = G.lineH,
     }
 
     self.buyButtons = {}
@@ -271,6 +394,41 @@ function PV.UI.SlotsWindow:drawBuy(panel)
     if s.enabled ~= true then
         S.text(panel, S.truncate(getText("UI_PV_Slots_Unavailable"), g.noteW, "body"),
             g.x, g.noteY, "warn", "body")
+    end
+
+    self:drawExpiryNotice(panel, s)
+end
+
+--- O que acontece se o aluguel vencer sem renovar. Fica sempre visivel:
+--- e a regra que pode custar um veiculo, entao o jogador ve antes de pagar.
+function PV.UI.SlotsWindow:drawExpiryNotice(panel, s)
+    local g = self.buyGeom
+    if not g then return end
+
+    if g.side then
+        S.rect(panel, g.dividerX, g.y, S.border, g.h, "border", 0.8)
+    end
+
+    local x, y, w = g.noticeX, g.noticeY, g.noticeW
+    local maxY = g.y + g.h
+    local iconSize = 16
+
+    for i, b in ipairs(noticeBlocks(s, false)) do
+        if i > 1 then y = y + S.space.md end
+        if y + S.fontH.body > maxY then break end
+
+        local titleX = x
+        if S.icon(panel, "warning", x, y + math.floor((S.fontH.body - iconSize) / 2), iconSize, "warn") then
+            titleX = x + iconSize + S.space.xs
+        end
+        S.text(panel, S.truncate(b[1], x + w - titleX, "body"), titleX, y, "warn", "body")
+        y = y + S.snap(S.fontH.body + S.space.xs)
+
+        for _, line in ipairs(wrapText(b[2], w, "body")) do
+            if y + S.fontH.body > maxY then break end
+            S.text(panel, line, x, y, "label", "body")
+            y = y + g.lineH
+        end
     end
 end
 
@@ -452,8 +610,8 @@ function PV.UI.OpenSlots()
         PV.UI.SlotsInstance:bringToTop()
         PV.UI.SlotsInstance:refreshAll()
     else
-        local L = layoutMetrics()
-        local w = math.floor(560 * S.scale)
+        local w = math.floor(WIN_W * S.scale)
+        local L = layoutMetrics(w)
 
         -- A altura e a do conteudo, nao um numero fixo: com fonte grande as
         -- caixas crescem e um valor fixo cortaria as ultimas linhas.
