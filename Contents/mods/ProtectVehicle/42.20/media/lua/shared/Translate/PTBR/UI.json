@@ -109,5 +109,8 @@
     "UI_PV_Slots_LeftDay": "%1 d restantes",
     "UI_PV_Slots_Dot": "\u2022",
     "UI_PV_User_Rename": "Renomear",
-    "UI_PV_User_CarNameWithNick": "%1 (%2)"
+    "UI_PV_User_CarNameWithNick": "%1 (%2)",
+    "UI_PV_User_EmptyTitle": "Nenhum ve\u00edculo protegido",
+    "UI_PV_User_EmptyHint": "Clique com o bot\u00e3o direito num ve\u00edculo e escolha \"%1\".",
+    "UI_PV_User_PickVehicle": "Selecione um ve\u00edculo na lista"
 }

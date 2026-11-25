@@ -52,6 +52,7 @@ if kitMaybeActive() ~= false then
     pcall(require, "RZUI/Button")
     pcall(require, "RZUI/TabBar")
     pcall(require, "RZUI/Toast")
+    pcall(require, "RZUI/Art")
 end
 
 local KIT = (RZUI and RZUI.T and RZUI.T.color and RZUI.Draw and RZUI.Draw.fill
@@ -238,6 +239,19 @@ end
 function S.icon(ui, name, x, y, size, color, alphaMul)
     if not (KIT and RZUI.Icons) then return false end
     return RZUI.Icons.draw(ui, name, x, y, size or 16, color or "text", alphaMul)
+end
+
+--- Ilustracao colorida do kit (RZUI.Art: "vehicles/protegido", "vehicles/garagem"...).
+--- Sem o kit, ou sem o PNG, nada e desenhado e devolve false: quem chama segue o
+--- layout sem a imagem. h omitido = quadrada; tint (0-1) so escurece.
+function S.art(ui, name, x, y, w, h, alphaMul, tint)
+    if not (KIT and RZUI.Art and RZUI.Art.draw) then return false end
+    return RZUI.Art.draw(ui, name, x, y, w, h, alphaMul, tint)
+end
+
+--- true se a ilustracao existe (kit ativo e PNG presente): para reservar espaco.
+function S.hasArt(name)
+    return (KIT and RZUI.Art and RZUI.Art.get and RZUI.Art.get(name)) and true or false
 end
 
 --- Chip de estado: fundo da cor a 18%, contorno e texto na cor. A cor nunca

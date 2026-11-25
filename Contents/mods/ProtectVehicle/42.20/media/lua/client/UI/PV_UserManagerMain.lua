@@ -898,6 +898,14 @@ function PV.UI.UserManagerMain:buildLayout()
     self.listVehicles.pvOwner = self
     self.cardVehicles:addChild(self.listVehicles)
 
+    -- Lista vazia: ilustracao + dica, desenhadas por cima da lista (render roda
+    -- depois do fundo dela). Sem o kit S.art nao desenha e so o texto aparece.
+    local baseListRender = self.listVehicles.render
+    self.listVehicles.render = function(list)
+        if baseListRender then baseListRender(list) end
+        if #list.items == 0 then win:drawEmptyVehicles(list) end
+    end
+
     -- Status de protecao, desenhado no cartao (nada de ISLabel com cor crua).
     self.statusGeom = { x = vx, y = vy + listH + S.space.sm, w = vw, rowH = rowH, metaH = metaH }
     self.cardVehicles.prerender = function(panel)
@@ -943,6 +951,22 @@ function PV.UI.UserManagerMain:buildLayout()
     self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", "")
     PV_applyUserVehiclePreviewCamera(self.vehiclePreview)
     self.cardPreview:addChild(self.vehiclePreview)
+
+    -- Nada selecionado = cena 3D vazia: mostra o escudo e o pedido de selecao.
+    -- Titulo selecionado = selo do documento no canto (o carro da cena nao
+    -- esta no mundo). render do cartao roda depois dos filhos: fica por cima.
+    local basePreviewRender = self.cardPreview.render
+    self.cardPreview.render = function(panel)
+        if basePreviewRender then basePreviewRender(panel) end
+        local list = win.listVehicles
+        if not list then return end
+        if list.selected < 1 or list.selected > #list.items then
+            win:drawPreviewEmpty(panel)
+        else
+            local key = list.items[list.selected].item
+            if type(key) == "string" and string.sub(key, 1, 4) == "doc:" then win:drawPreviewDocBadge(panel) end
+        end
+    end
 
     -- ========================================================
     -- MEIO A ESQUERDA: dados do veiculo
@@ -1169,6 +1193,67 @@ function PV.UI.UserManagerMain:drawClaimStatus(panel)
         y = y + g.metaH
         S.text(panel, S.truncate(st.hint, g.w, "meta"), g.x, y, "dim", "meta")
     end
+end
+
+--- Ilustracao centrada com titulo e dica embaixo (estado vazio). A imagem
+--- encolhe para caber; sem espaco (ou sem o kit) ficam so os textos.
+local function drawEmptyState(ui, art, title, hint, x, y, w, h)
+    local titleH = S.fontH.body
+    local hintLines = {}
+    if hint then
+        local cur = ""
+        for word in tostring(hint):gmatch("%S+") do
+            local try = (cur == "") and word or (cur .. " " .. word)
+            if cur ~= "" and S.textW(try, "meta") > w - (2 * S.space.sm) then
+                hintLines[#hintLines + 1] = cur
+                cur = word
+            else
+                cur = try
+            end
+        end
+        if cur ~= "" then hintLines[#hintLines + 1] = cur end
+        while #hintLines > 2 do table.remove(hintLines) end
+    end
+    local textH = titleH + (#hintLines * S.fontH.meta) + (#hintLines > 0 and S.space.xs or 0)
+    local size = math.min(96, h - textH - S.space.md * 2, w - S.space.md * 2)
+    local hasArt = size >= 32 and S.hasArt(art)
+    local total = textH + (hasArt and (size + S.space.sm) or 0)
+    local ty = y + math.floor((h - total) / 2)
+    if hasArt then
+        S.art(ui, art, x + math.floor((w - size) / 2), ty, size)
+        ty = ty + size + S.space.sm
+    end
+    local cx = x + math.floor(w / 2)
+    S.text(ui, S.truncate(title, w - (2 * S.space.sm), "body"), cx, ty, "label", "body", "center")
+    ty = ty + titleH + S.space.xs
+    for _, line in ipairs(hintLines) do
+        S.text(ui, S.truncate(line, w - (2 * S.space.sm), "meta"), cx, ty, "dim", "meta", "center")
+        ty = ty + S.fontH.meta
+    end
+end
+
+function PV.UI.UserManagerMain:drawEmptyVehicles(list)
+    drawEmptyState(list, "vehicles/vaga_vazia", getText("UI_PV_User_EmptyTitle"),
+        getText("UI_PV_User_EmptyHint", getText("IGUI_PV_ContextMenu_ClaimVehicle")), 0, 0, list.width, list.height)
+end
+
+--- Selo "Titulo" no canto da previa: ilustracao do documento + chip com o
+--- texto da etiqueta da lista. Sem o kit, so o chip.
+function PV.UI.UserManagerMain:drawPreviewDocBadge(panel)
+    local px, py, pw, ph = panel:getInnerRect()
+    local label = tostring(getText("IGUI_PV_DocTag")):gsub("[%[%]]", "")
+    local size = math.min(math.floor(64 * S.scale), math.floor(ph * 0.4))
+    local x, y = px + S.space.xs, py + S.space.xs
+    if size >= 32 and S.art(panel, "vehicles/titulo", x, y, size) then
+        S.chip(panel, x, y + size + S.space.xs, S.truncate(label, pw - (2 * S.space.sm), "body"), "label")
+    else
+        S.chip(panel, x, y, S.truncate(label, pw - (2 * S.space.sm), "body"), "label")
+    end
+end
+
+function PV.UI.UserManagerMain:drawPreviewEmpty(panel)
+    local px, py, pw, ph = panel:getInnerRect()
+    drawEmptyState(panel, "vehicles/protegido", getText("UI_PV_User_PickVehicle"), nil, px, py, pw, ph)
 end
 
 -- ============================================================

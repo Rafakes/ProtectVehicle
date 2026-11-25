@@ -328,8 +328,16 @@ end
 -- ============================================================
 function PV.UI.SlotsWindow:drawLimit(panel)
     local L = self.L
-    local ix, iy, iw = panel:getInnerRect()
+    local ix, iy, iw, ih = panel:getInnerRect()
     local s = slots()
+
+    -- Garagem (ilustracao do kit) encostada a direita; o texto encolhe para
+    -- nao passar por baixo dela. Sem o kit, ou sem largura, fica so o texto.
+    local artSize = math.min(ih or 0, math.floor(88 * S.scale))
+    if artSize >= 40 and iw - artSize - S.space.md >= math.floor(220 * S.scale) and S.hasArt("vehicles/garagem") then
+        S.art(panel, "vehicles/garagem", ix + iw - artSize, iy + math.floor(((ih or artSize) - artSize) / 2), artSize)
+        iw = iw - artSize - S.space.md
+    end
 
     if not s then
         S.text(panel, getText("UI_PV_Slots_Loading"), ix, iy, "label", "section")
@@ -438,7 +446,14 @@ function PV.UI.SlotsWindow:drawRentals(panel)
     local rentals = (type(s.rentals) == "table") and s.rentals or {}
 
     if #rentals == 0 then
-        S.text(panel, getText("UI_PV_Slots_NoRentals"), 0, 0, "dim", "body")
+        -- Chave de vaga (ilustracao do kit) ao lado do aviso; sem o kit, so o texto.
+        local size = math.min(panel.height, math.floor(56 * S.scale))
+        local tx, ty = 0, 0
+        if size >= 32 and S.art(panel, "vehicles/chave", 0, 0, size, nil, 0.9) then
+            tx = size + S.space.sm
+            ty = math.floor((size - S.fontH.body) / 2)
+        end
+        S.text(panel, S.truncate(getText("UI_PV_Slots_NoRentals"), panel.width - tx, "body"), tx, ty, "dim", "body")
         return
     end
 
