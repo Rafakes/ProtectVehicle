@@ -507,6 +507,26 @@ local function PV_vehicleIsHotwired(vehicleObj)
     return hotwired
 end
 
+-- Trailers (e trailers-casa) nao tem motor nem ignicao: nunca tem chave e
+-- nao podem ser hotwired, entao a regra de chave nao se aplica a eles.
+local function PV_vehicleHasNoIgnition(vehicleObj)
+    local noIgnition = false
+    pcall(function()
+        if not vehicleObj then return end
+        local engine = vehicleObj.getPartById and vehicleObj:getPartById("Engine") or nil
+        if engine == nil then
+            noIgnition = true
+            return
+        end
+        local script = vehicleObj.getScript and vehicleObj:getScript() or nil
+        local name = script and script.getName and script:getName() or nil
+        if name and string.find(string.lower(tostring(name)), "trailer", 1, true) then
+            noIgnition = true
+        end
+    end)
+    return noIgnition
+end
+
 -- True when there is a usable key context for this vehicle:
 -- key in player's inventory, key in ignition, key on door, current key object, etc.
 local function PV_vehicleHasAnyKey(playerObj, vehicleObj)
@@ -1844,7 +1864,9 @@ local function PV_handleConvertToDoc(player, args)
     end
 
     -- 5. Sandbox: require key ownership or hotwire state for conversion?
-    if sv and sv.RequireKeyForConversion then
+    if sv and sv.RequireKeyForConversion and PV_vehicleHasNoIgnition(vehicleObj) then
+        PV_docTrace("convert key check skipped | reason=no_ignition | sqlid=" .. tostring(sqlid))
+    elseif sv and sv.RequireKeyForConversion then
         local hasKey = PV_vehicleHasAnyKey(player, vehicleObj)
         local isHotwired = PV_vehicleIsHotwired(vehicleObj)
         local allowHotwired = (sv.AllowHotwiredForConversion ~= false)
@@ -2093,7 +2115,7 @@ local function PV_handleSpawnFromDoc(player, args)
 
     -- 6. Spawn the vehicle
     local scriptName = docEntry.scriptName or md.PV_ScriptName
-    local snapshot   = docEntry.snapshot or md.PV_Snapshot
+    local snapshot   = PV.getDocumentSnapshot(docId) or docEntry.snapshot or md.PV_Snapshot
     local vehicleName = docEntry.vehicleName or md.PV_VehicleName or scriptName
     if not scriptName or not snapshot then
         PV.Log.writeGlobal(

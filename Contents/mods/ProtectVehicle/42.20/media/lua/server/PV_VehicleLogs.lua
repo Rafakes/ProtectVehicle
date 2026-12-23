@@ -2,17 +2,18 @@
     ProtectVehicle - PV_VehicleLogs.lua
     Sistema de logging com escrita em arquivo por veiculo.
 
-    ESTRUTURA (relativo a Zomboid/Lua/ do servidor):
-        /ProtectVehicle/
+    ESTRUTURA (relativo a Zomboid/mod_storage/protectvehicle/ do servidor;
+    builds antigos sem getModStorage gravam em Zomboid/Lua/):
+        ProtectVehicle/
             YYYY-MM-DD/
                 global.log      -- claims, unclaims, erros, admin
                 VEH_<sqlid>.log -- eventos de um veiculo especifico
 
-    API correta (baseada no ServerShopAudit que funciona):
-        getFileWriter(path, append, localFile)
-            - path comeca com "/" -> escreve em Zomboid/Lua/
-            - append    = true  (nao apaga ao reiniciar)
-            - localFile = true  (pasta Lua/ do servidor)
+    API:
+        getModStorage():appender(nome)  (B42.23+)
+            - nome RELATIVO, sem "/" no inicio: o ModStorage recusa caminho
+              absoluto com "Invalid storage file name"
+        getFileWriter("/" .. nome, true, true)  (fallback para builds antigos)
         writer.write(writer, string)   -- chamada Java-style (ponto, nao dois-pontos)
         writer.write(writer, "\r\n")   -- newline explicito
         writer.close(writer)
@@ -26,7 +27,7 @@ PV.Log = {}
 -- ============================================================
 -- Constantes
 -- ============================================================
-local LOG_DIR = "/ProtectVehicle"
+local LOG_DIR = "ProtectVehicle"
 
 -- ============================================================
 -- Internal: timestamp legivel via os.date (disponivel no servidor)
@@ -56,6 +57,22 @@ local function _globalPath()
 end
 
 -- ============================================================
+-- Internal: abre o arquivo para append. B42.23+ manda getFileWriter para o
+-- ModStorage, que recusa nomes com "/" no inicio; usa getModStorage() quando
+-- existe e cai no getFileWriter antigo nos builds que nao o tem.
+-- ============================================================
+local function _openAppender(filepath)
+    local name = tostring(filepath or ""):gsub("^/+", "")
+    if type(getModStorage) == "function" then
+        local okStorage, storage = pcall(getModStorage)
+        if okStorage and storage then
+            return pcall(function() return storage:appender(name) end)
+        end
+    end
+    return pcall(getFileWriter, "/" .. name, true, true)
+end
+
+-- ============================================================
 -- Internal: escreve uma linha em arquivo e opcionalmente no console.
 -- forceConsole=true: sempre echa (eventos criticos: claim, unclaim, admin).
 -- echoConsole=true:  echa apenas se EnableVerboseConsoleLogs estiver ativo.
@@ -63,13 +80,13 @@ end
 local function _write(filepath, level, msg, echoConsole, forceConsole)
     local line = "[" .. _ts() .. "] [" .. level .. "] " .. tostring(msg)
 
-    local ok, writer = pcall(getFileWriter, filepath, true, true)
+    local ok, writer = _openAppender(filepath)
     if ok and writer then
         pcall(writer.write, writer, line)
         pcall(writer.write, writer, "\r\n")
         pcall(writer.close, writer)
     else
-        print("[PV][ERROR] getFileWriter falhou para '" .. filepath .. "': " .. tostring(writer))
+        print("[PV][ERROR] Falha ao abrir log '" .. filepath .. "': " .. tostring(writer))
     end
 
     if forceConsole then
@@ -169,6 +186,26 @@ function PV.Log.actionDenied(playerObj, vehicleObj, sqlid, action)
         "' | coords " .. coords, "SECURITY")
 end
 
+-- intrusion: ocupante sem permissao detectado pelo sweep do servidor.
+-- Sempre echa no console (forceConsole=true): e evento de seguranca.
+function PV.Log.intrusion(playerObj, vehicleObj, sqlid, ownerID, seat)
+    local username = "UNKNOWN"
+    local coords   = "(?,?,?)"
+    if playerObj and playerObj.getUsername then
+        pcall(function() username = playerObj:getUsername() end)
+    end
+    pcall(function()
+        coords = "(" .. math.floor(vehicleObj:getX()) .. ","
+                     .. math.floor(vehicleObj:getY()) .. ","
+                     .. math.floor(vehicleObj:getZ()) .. ")"
+    end)
+    PV.Log.writeVehicle(sqlid,
+        "INTRUSION DETECTED | occupant '" .. username ..
+        "' | seat " .. tostring(seat) ..
+        " | owner '" .. tostring(ownerID) ..
+        "' | coords " .. coords, "SECURITY", true)
+end
+
 -- adminAction sempre aparece no console (forceConsole=true)
 function PV.Log.adminAction(adminObj, sqlid, action, details)
     local adminName = "UNKNOWN"
@@ -180,11 +217,36 @@ function PV.Log.adminAction(adminObj, sqlid, action, details)
         "' | " .. tostring(details or ""), "ADMIN", true)
 end
 
+-- transfer: troca de dono. Sempre no console, como claim e unclaim.
+function PV.Log.transfer(sqlid, oldOwner, newOwner, byWhom)
+    PV.Log.writeVehicle(sqlid,
+        "TRANSFER owner '" .. tostring(oldOwner) ..
+        "' -> '" .. tostring(newOwner) ..
+        "' by '" .. tostring(byWhom) .. "'", "INFO", true)
+end
+
+--- rename: fica no arquivo do veiculo. Serve para o admin reconstruir quem
+--- era quem quando um jogador renomeia o carro para confundir numa denuncia.
+function PV.Log.rename(sqlid, byWhom, oldName, newName)
+    PV.Log.writeVehicle(sqlid,
+        "RENAME '" .. tostring(oldName or "-") ..
+        "' -> '" .. tostring(newName or "-") ..
+        "' by '" .. tostring(byWhom) .. "'", "INFO")
+end
+
 -- timeout: arquivo sempre, console sem force (evento automatico, nao critico)
 function PV.Log.timeout(sqlid, owner, lastLogoff)
     PV.Log.writeVehicle(sqlid,
         "AUTO-UNCLAIM timeout | owner '" .. tostring(owner) ..
         "' | lastLogoff=" .. tostring(lastLogoff), "INFO")
+end
+
+-- autoUnclaim: unclaim automatico por motivo que nao e timeout
+-- (sucata/queimado). Sempre echa no console: libera um slot do jogador.
+function PV.Log.autoUnclaim(sqlid, owner, reason)
+    PV.Log.writeVehicle(sqlid,
+        "AUTO-UNCLAIM " .. tostring(reason) ..
+        " | owner '" .. tostring(owner) .. "'", "INFO", true)
 end
 
 -- coordSync: gateado por EnableCoordSyncLogs; nunca echa no console

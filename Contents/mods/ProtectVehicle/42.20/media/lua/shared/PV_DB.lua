@@ -51,10 +51,6 @@ local function normalizeVehicleEntry(sqlid, entry)
     if entry.AllowFactionRV == nil then
         entry.AllowFactionRV = false
     end
-    if entry.LastLocationZ == nil then
-        entry.LastLocationZ = 0
-    end
-
     local v = tonumber(entry.PV_Version) or 1
     if v < 3 then v = 3 end
     entry.PV_Version = v
@@ -233,12 +229,25 @@ function PV.rebuildDB()
                 if PV.dbByPlayerID and PV.dbByPlayerID[owner] then
                     newPlayerDB[owner].LastKnownLogonTime = PV.dbByPlayerID[owner].LastKnownLogonTime or getTimestamp()
                     newPlayerDB[owner].LastKnownLogoffTime = PV.dbByPlayerID[owner].LastKnownLogoffTime or getTimestamp()
+                    newPlayerDB[owner].IsStaff = PV.dbByPlayerID[owner].IsStaff
                 else
                     newPlayerDB[owner].LastKnownLogonTime = getTimestamp()
                     newPlayerDB[owner].LastKnownLogoffTime = getTimestamp()
                 end
             end
             newPlayerDB[owner][sqlid] = true
+        end
+    end
+
+    -- Quem nao tem veiculo continua conhecido: a troca de dono feita por staff
+    -- usa este registro para aceitar um jogador offline.
+    for username, entry in pairs(PV.dbByPlayerID or {}) do
+        if not newPlayerDB[username] and type(entry) == "table" then
+            newPlayerDB[username] = {
+                LastKnownLogonTime  = entry.LastKnownLogonTime or getTimestamp(),
+                LastKnownLogoffTime = entry.LastKnownLogoffTime or getTimestamp(),
+                IsStaff             = entry.IsStaff,
+            }
         end
     end
 
@@ -279,8 +288,52 @@ function PV.nextDocId()
     return "pvdoc-" .. tostring(id)
 end
 
+-- Snapshots completos dos veiculos convertidos em Titulo. Ficam numa chave propria
+-- que o cliente nunca pede: PVDocuments e enviado inteiro a cada login, e um pacote
+-- de ModData global acima de ~1 MB chega cortado e o cliente descarta a tabela toda.
+local DOC_SNAPSHOTS_KEY = "PVDocSnapshots"
+
+-- Guarda o snapshot de um documento (nil apaga).
+function PV.setDocumentSnapshot(docId, snapshot)
+    if not docId then return end
+    local store = ModData.getOrCreate(DOC_SNAPSHOTS_KEY)
+    store[docId] = snapshot
+end
+
+-- Devolve o snapshot de um documento (nil se nao houver).
+function PV.getDocumentSnapshot(docId)
+    if not docId or not ModData.exists(DOC_SNAPSHOTS_KEY) then return nil end
+    return ModData.get(DOC_SNAPSHOTS_KEY)[docId]
+end
+
+-- Move para PVDocSnapshots os snapshots gravados dentro de PVDocuments por versoes
+-- antigas. Pode rodar a cada boot: documento ja migrado nao tem o que mover.
+function PV.migrateDocumentSnapshots()
+    if not ModData.exists("PVDocuments") then return 0 end
+    local docs = ModData.get("PVDocuments")
+    if type(docs) ~= "table" then return 0 end
+
+    local moved = 0
+    for docId, entry in pairs(docs) do
+        if type(entry) == "table" and entry.snapshot ~= nil then
+            if PV.getDocumentSnapshot(docId) == nil then
+                PV.setDocumentSnapshot(docId, entry.snapshot)
+            end
+            entry.snapshot = nil
+            moved = moved + 1
+        end
+    end
+    return moved
+end
+
 -- Register a document entry in PVDocuments and PVDocumentsByPlayer.
+-- O snapshot sai da entrada aqui, entao ela tambem pode ir ao cliente por comando.
 function PV.registerDocument(docEntry)
+    if docEntry.snapshot ~= nil then
+        PV.setDocumentSnapshot(docEntry.docId, docEntry.snapshot)
+        docEntry.snapshot = nil
+    end
+
     local docs = ModData.exists("PVDocuments") and ModData.get("PVDocuments") or {}
     docs[docEntry.docId] = docEntry
     ModData.add("PVDocuments", docs)
@@ -306,6 +359,7 @@ function PV.unregisterDocument(docId)
     end
     docs[docId] = nil
     ModData.add("PVDocuments", docs)
+    PV.setDocumentSnapshot(docId, nil)
 end
 
 -- Get a document entry by ID (nil if not found).

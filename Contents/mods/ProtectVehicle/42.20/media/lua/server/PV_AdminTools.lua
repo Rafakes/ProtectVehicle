@@ -132,9 +132,8 @@ function PV.AdminTpPlayerToVehicle(admin, sqlid)
     end
 
     -- Tenta usar coordenadas precisas do veículo se estiver carregado na célula
-    local x = tonumber(entry.LastLocationX)
-    local y = tonumber(entry.LastLocationY)
-    local z = tonumber(entry.LastLocationZ) or 0
+    local loc = PV.getVehicleLocation(sqlid) or {}
+    local x, y, z = loc.x, loc.y, loc.z or 0
     local loadedVehicle = PV_findLoadedVehicleBySqlid(sqlid)
     if loadedVehicle then
         x = math.floor(loadedVehicle:getX())
