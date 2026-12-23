@@ -18,6 +18,8 @@ require "ISUI/ISScrollingListBox"
 require "ISUI/ISTextEntryBox"
 require "ISUI/ISModalDialog"
 require "UI/PV_UIShared"
+require "UI/PV_PlayerPicker"
+require "UI/PV_VehicleMap"
 
 PV = PV or {}
 PV.UI = PV.UI or {}
@@ -60,14 +62,17 @@ end
 function PV.UI.AdminManagerMain:onSelectionChange()
     -- Os botoes podem ainda nao existir se createChildren nao terminou.
     if not self.btnLocate or not self.btnTpToVehicle or not self.btnUnclaim
-    or not self.btnPermissions or not self.btnRebuild then return end
+    or not self.btnPermissions or not self.btnChangeOwner or not self.btnRebuild then return end
 
     local hasSelection = (#self.listData.items > 0 and self.listData.selected > 0
                           and self.listData.selected <= #self.listData.items)
     self.btnLocate:setEnable(hasSelection)
     self.btnTpToVehicle:setEnable(hasSelection)
+    PV.UI.UpdateMapButton(self.btnMap,
+        hasSelection and self.listData.items[self.listData.selected].item.sqlid or nil)
     self.btnUnclaim:setEnable(hasSelection)
     self.btnPermissions:setEnable(hasSelection)
+    self.btnChangeOwner:setEnable(hasSelection)
     self.btnRebuild:setEnable(true)
 
     if self.subPanel ~= nil then
@@ -220,7 +225,7 @@ function PV.UI.AdminManagerMain:initList()
     local now          = getTimestamp and getTimestamp() or os.time()
 
     local function calcExpiry(ownerID)
-        if timeoutHours <= 0 then
+        if timeoutHours <= 0 or PV.isStaffOwner(ownerID) then
             return getText("IGUI_PV_Admin_Col_Expiry_Never"), nil
         end
         local pData   = PV.dbByPlayerID and PV.dbByPlayerID[ownerID]
@@ -247,8 +252,9 @@ function PV.UI.AdminManagerMain:initList()
     for sqlid, data in pairs(PV.dbByVehicleSQLID) do
         local carName = PV.getEntryDisplayName(data)
         local loc = ""
-        if data.LastLocationX and data.LastLocationY then
-            loc = tostring(data.LastLocationX) .. ", " .. tostring(data.LastLocationY)
+        local pos = PV.getVehicleLocation(sqlid)
+        if pos then
+            loc = tostring(pos.x) .. ", " .. tostring(pos.y)
         end
         local claimedDate = data.ClaimDateTime and os.date("%d-%b-%y %H:%M", data.ClaimDateTime) or ""
         local expiry, expiryColor = calcExpiry(data.OwnerPlayerID or "")
@@ -283,6 +289,9 @@ function PV.UI.AdminManagerMain:btnOnClick(btn)
     if btn.internal == "btnLocate" then
         sendClientCommand(getPlayer(), "ProtectVehicle", "adminLocate", { sqlid = entry.sqlid })
 
+    elseif btn.internal == "btnMap" then
+        PV.UI.ShowVehicleOnMap(entry.sqlid)
+
     elseif btn.internal == "btnTpToVehicle" then
         sendClientCommand(getPlayer(), "ProtectVehicle", "adminTpToVehicle", { sqlid = entry.sqlid })
 
@@ -305,6 +314,9 @@ function PV.UI.AdminManagerMain:btnOnClick(btn)
         end
         self.subPanel = PV.UI.OpenPermissionPanel(entry.sqlid, nil)
 
+    elseif btn.internal == "btnChangeOwner" then
+        PV.UI.OpenChangeOwner(entry.sqlid)
+
     elseif btn.internal == "btnRebuild" then
         sendClientCommand(getPlayer(), "ProtectVehicle", "adminRebuildDB", {})
         S.notify(getText("IGUI_PV_Admin_RebuildSent"), "good")
@@ -323,6 +335,46 @@ function PV.UI.AdminManagerMain:onConfirmUnclaim(btn)
     -- agora para nao agir duas vezes sobre o mesmo item.
     self.listData.selected = 0
     self:onSelectionChange()
+end
+
+-- ============================================================
+-- Alterar o dono (staff)
+--
+-- Usado pelo painel e pelo menu do veiculo. Escolhe o jogador e confirma com
+-- carro, dono atual e novo dono. O sqlid fica preso no pedido: a lista pode se
+-- refazer ou mudar de selecao com a caixa aberta sem trocar o carro alvo.
+-- ============================================================
+local function PV_onChangeOwnerConfirmed(request, button)
+    if not button or button.internal ~= "YES" then return end
+    sendClientCommand(getPlayer(), "ProtectVehicle", "transferOwner",
+        { sqlid = request.sqlid, targetPlayer = request.target })
+end
+
+local function PV_onChangeOwnerPicked(request, name)
+    local data = PV.getVehicleDBEntry(request.sqlid)
+    if not data then return end
+    request.target = name
+
+    local w, h = 380, 150
+    local modal = ISModalDialog:new(
+        getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2,
+        w, h, getText("IGUI_PV_Admin_ConfirmChangeOwner",
+            tostring(PV.getEntryDisplayName(data) or "?"), tostring(data.OwnerPlayerID or "?"), name),
+        true, request, PV_onChangeOwnerConfirmed, getPlayer():getPlayerNum())
+    modal:initialise()
+    modal:addToUIManager()
+end
+
+function PV.UI.OpenChangeOwner(sqlid)
+    if not sqlid or not PV.isStaffPlayer(getPlayer()) then return end
+    local data = PV.getVehicleDBEntry(sqlid)
+    if not data then return end
+
+    local request = { sqlid = sqlid }
+    PV.UI.OpenPlayerPicker(
+        getText("IGUI_PV_Admin_ChangeOwner") .. " - " .. tostring(PV.getEntryDisplayName(data) or "?"),
+        data.OwnerPlayerID,
+        function(name) PV_onChangeOwnerPicked(request, name) end)
 end
 
 -- ============================================================
@@ -494,7 +546,7 @@ function PV.UI.AdminManagerMain:buildLayout()
     -- Fileira de acoes
     local btnY = boxY + filterH + GAP
     local gap = S.space.sm
-    local nBtns = 5
+    local nBtns = 7
     local usable = ccw - (nBtns - 1) * gap
     local baseW  = math.floor(usable / nBtns)
     local extra  = usable - (baseW * nBtns)
@@ -514,9 +566,11 @@ function PV.UI.AdminManagerMain:buildLayout()
     end
 
     self.btnLocate      = addBtn(getText("IGUI_PV_Admin_Locate"),             "btnLocate",      nil,       "refresh")
-    self.btnTpToVehicle = addBtn(getText("IGUI_PV_Admin_TeleportToVehicle"),  "btnTpToVehicle", nil,       "map_pin")
+    self.btnMap         = addBtn(getText("UI_PV_Map_Show"),                   "btnMap",         nil,       "map_pin")
+    self.btnTpToVehicle = addBtn(getText("IGUI_PV_Admin_TeleportToVehicle"),  "btnTpToVehicle", nil,       "run")
     self.btnUnclaim     = addBtn(getText("IGUI_PV_Admin_ForceUnclaim"),       "btnUnclaim",     "danger",  "unlink")
     self.btnPermissions = addBtn(getText("IGUI_PV_Admin_Permissions"),        "btnPermissions", nil,       "lock")
+    self.btnChangeOwner = addBtn(getText("IGUI_PV_Admin_ChangeOwner"),        "btnChangeOwner", "danger",  "swap")
     self.btnRebuild     = addBtn(getText("IGUI_PV_Admin_Rebuild"),            "btnRebuild",     "primary", "wrench")
     self.btnRebuild:setEnable(true)
 

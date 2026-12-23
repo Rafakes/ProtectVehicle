@@ -21,6 +21,8 @@ require "ISUI/ISTextEntryBox"
 require "ISUI/ISModalDialog"
 require "ISUI/ISTextBox"
 require "UI/PV_UIShared"
+require "UI/PV_VehicleMap"
+require "UI/PV_PermissionPanel"
 
 PV = PV or {}
 PV.UI = PV.UI or {}
@@ -48,9 +50,10 @@ local function userMinTopH(showHint)
     local rowH, metaH, smallB = userRowHeights()
     local statusH = rowH + metaH + (showHint and metaH or 0)
     local footerH = statusH + S.space.xs + smallB
-    local vehiclesNeed = (rowH * 3) + S.space.sm + footerH
+    -- As abas fazem o papel do titulo no cartao de veiculos.
+    local vehiclesNeed = S.btnH + S.space.xs + (rowH * 3) + S.space.sm + footerH
     local statsNeed    = (rowH * 5) + S.space.sm + smallB
-    return PV.UI.CardPanel.heightFor(math.max(vehiclesNeed, statsNeed))
+    return math.max(PV.UI.CardPanel.heightFor(vehiclesNeed, false), PV.UI.CardPanel.heightFor(statsNeed))
 end
 
 local function userMinHeight()
@@ -170,18 +173,21 @@ local function PV_applyUserVehiclePreviewCamera(scene)
 end
 
 function PV.UI.UserManagerMain:setVehiclePreview(sqlid)
-    if not self.vehiclePreview or not self.vehiclePreview.javaObject then return end
     local vEntry = sqlid and PV.getVehicleDBEntry(sqlid)
-    if not vEntry then
-        self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", "")
-        return
-    end
-    self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", vEntry.CarModel or "")
+    self:setVehiclePreviewModel(vEntry and vEntry.CarModel)
 end
 
+--- Sem modelo valido a cena e escondida, nunca esvaziada: setVehicleScript com
+--- "" (ou com o carro de um mod removido) deixa o script nulo enquanto a thread
+--- de render ainda desenha o quadro anterior, e o UI3DScene estoura
+--- NullPointerException em getSkinCount().
 function PV.UI.UserManagerMain:setVehiclePreviewModel(model)
-    if not self.vehiclePreview or not self.vehiclePreview.javaObject then return end
-    self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", tostring(model or ""))
+    local scene = self.vehiclePreview
+    if not scene or not scene.javaObject then return end
+    model = tostring(model or "")
+    local valid = model ~= "" and getScriptManager():getVehicle(model) ~= nil
+    if valid then scene.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", model) end
+    scene:setVisible(valid)
 end
 
 function PV.UI.UserManagerMain:vehiclePreviewOnRightMouseDown(x, y)
@@ -200,7 +206,7 @@ end
 -- ============================================================
 local function calcExpiryUser(ownerID)
     local timeoutHours = tonumber(SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.ClaimTimeoutHours or 0) or 0
-    if timeoutHours <= 0 then
+    if timeoutHours <= 0 or PV.isStaffOwner(ownerID) then
         return getText("IGUI_PV_Admin_Col_Expiry_Never"), nil
     end
     local pData = PV.dbByPlayerID and PV.dbByPlayerID[ownerID]
@@ -276,6 +282,7 @@ function PV.UI.UserManagerMain:onSelectionChange()
         }
         -- Titulo nao tem coordenada viva: updateLocationRows fica fora.
         self.locSqlid = nil
+        PV.UI.UpdateMapButton(self.btnMap, nil)
 
         local docModel = (docEntry and (docEntry.scriptName or docEntry.CarModel)) or ""
         self:setVehiclePreviewModel(docModel)
@@ -284,16 +291,52 @@ function PV.UI.UserManagerMain:onSelectionChange()
         self:onAllowListSelectionChange()
     else
         local sqlid = rawKey
-        self.btnUnclaim:setEnable(hasItem)
-        self.btnPublicPerms:setEnable(hasItem)
-        if self.btnTransfer then self.btnTransfer:setEnable(hasItem) end
-        if self.btnRename then self.btnRename:setEnable(hasItem) end
+        -- Veiculo compartilhado e so consulta: quem gerencia e o dono.
+        local canManage = hasItem and self.vehicleTab ~= "shared"
+        self.btnUnclaim:setEnable(canManage)
+        self.btnPublicPerms:setEnable(canManage)
+        if self.btnTransfer then self.btnTransfer:setEnable(canManage) end
+        if self.btnRename then self.btnRename:setEnable(canManage) end
         self:updateInfoPanel(sqlid)
         self:setVehiclePreview(sqlid)
         self:refreshAllowList(sqlid)
         self:refreshGroupAccess(sqlid)
         self:onAllowListSelectionChange()
+        self:refreshSharedPerms(sqlid)
     end
+end
+
+-- ============================================================
+-- Abas dos veiculos: "mine" (meus) / "shared" (compartilhados comigo)
+-- ============================================================
+function PV.UI.UserManagerMain:setVehicleTab(tab)
+    self.vehicleTab = (tab == "shared") and "shared" or "mine"
+    self:setAllowTab(self.allowTab)
+    self:refreshList()
+end
+
+--- O que o jogador pode fazer no veiculo compartilhado selecionado.
+function PV.UI.UserManagerMain:refreshSharedPerms(sqlid)
+    if not self.listShared then return end
+    self.listShared:clear()
+    self.sharedScopeText = nil
+    if self.vehicleTab ~= "shared" then return end
+
+    local entry = sqlid and PV.getVehicleDBEntry(sqlid)
+    local username = getPlayer():getUsername()
+    local scope = entry and PV.getSharedScope(username, entry)
+    if not scope then return end
+
+    for _, def in ipairs(PV.UI.FLAG_DEFS) do
+        if PV.canDoOnShared(username, sqlid, entry, scope, def.key) then
+            self.listShared:addItem(getText(def.label), def.key)
+        end
+    end
+    local key = (#self.listShared.items == 0) and "UI_PV_Shared_NoPerms"
+        or (scope == "faction" and "UI_PV_Shared_ByFaction")
+        or (scope == "safehouse" and "UI_PV_Shared_BySafehouse")
+        or "UI_PV_Shared_ByName"
+    self.sharedScopeText = getText(key)
 end
 
 -- ============================================================
@@ -305,7 +348,7 @@ function PV.UI.UserManagerMain:onAllowListSelectionChange()
                        and #self.listAllowList.items > 0
                        and self.listAllowList.selected > 0
                        and self.listAllowList.selected <= #self.listAllowList.items)
-    local onPlayersTab = (self.allowTab == "players")
+    local onPlayersTab = (self.allowTab == "players" and self.vehicleTab ~= "shared")
     self.btnPlayerPerms:setEnable(hasPlayer and onPlayersTab)
     self.btnRemovePlayer:setEnable(hasPlayer and onPlayersTab)
 end
@@ -319,9 +362,16 @@ function PV.UI.UserManagerMain:setAllowTab(tab)
     end
     self.allowTab = tab
 
-    if self.allowPanelPlayers then self.allowPanelPlayers:setVisible(tab == "players") end
-    if self.allowPanelSafehouse then self.allowPanelSafehouse:setVisible(tab == "safehouse") end
-    if self.allowPanelFaction then self.allowPanelFaction:setVisible(tab == "faction") end
+    -- Na aba de compartilhados o cartao mostra o que o jogador pode fazer.
+    local shared = self.vehicleTab == "shared"
+    if self.allowPanelPlayers then self.allowPanelPlayers:setVisible(tab == "players" and not shared) end
+    if self.allowPanelSafehouse then self.allowPanelSafehouse:setVisible(tab == "safehouse" and not shared) end
+    if self.allowPanelFaction then self.allowPanelFaction:setVisible(tab == "faction" and not shared) end
+    if self.allowTabs then self.allowTabs:setVisible(not shared) end
+    if self.sharedPanel then self.sharedPanel:setVisible(shared) end
+    if self.cardAllow then
+        self.cardAllow.title = getText(shared and "UI_PV_Section_Shared" or "UI_PV_Section_AllowList")
+    end
     if self.allowTabs then self.allowTabs:setActive(tab, true) end
 
     self:onAllowListSelectionChange()
@@ -392,6 +442,7 @@ function PV.UI.UserManagerMain:updateInfoPanel(sqlid)
     if not data then
         self.info = { car = "-", location = "-", claimed = "-", expires = "-", distance = "-" }
         self.locSqlid = nil
+        PV.UI.UpdateMapButton(self.btnMap, nil)
         return
     end
 
@@ -408,6 +459,7 @@ function PV.UI.UserManagerMain:updateInfoPanel(sqlid)
 
     self.info = {
         car          = carName,
+        owner        = self.vehicleTab == "shared" and tostring(data.OwnerPlayerID or "?") or nil,
         location     = "?",
         claimed      = data.ClaimDateTime and os.date("%d-%b-%y %H:%M", data.ClaimDateTime) or "?",
         expires      = expiryText,
@@ -431,24 +483,27 @@ end
 -- ============================================================
 function PV.UI.UserManagerMain:updateLocationRows()
     if not self.info then return end
+    PV.UI.UpdateMapAllButton(self.btnMapAll)
 
     local data = self.locSqlid and PV.getVehicleDBEntry(self.locSqlid) or nil
     if not data then return end
+    PV.UI.UpdateMapButton(self.btnMap, self.locSqlid)
 
-    local x = tonumber(data.LastLocationX)
-    local y = tonumber(data.LastLocationY)
-    if not (x and y) then
-        self.info.location = "?"
+    local loc = PV.getVehicleLocation(self.locSqlid)
+    if not loc then
+        local me = getPlayer()
+        local hidden = not PV.isStaffPlayer(me) and not PV.isLocationShared(me:getUsername(), data)
+        self.info.location = hidden and getText("UI_PV_Shared_LocationHidden") or "?"
         self.info.distance = "-"
         return
     end
 
-    local locText = tostring(math.floor(x)) .. ", " .. tostring(math.floor(y))
-    local age = PV.UI.FormatLocationAge and PV.UI.FormatLocationAge(data.LastLocationUpdateDateTime)
+    local locText = tostring(loc.x) .. ", " .. tostring(loc.y)
+    local age = PV.UI.FormatLocationAge and PV.UI.FormatLocationAge(loc.t)
     if age then locText = locText .. "  (" .. age .. ")" end
     self.info.location = locText
 
-    local dist = PV.UI.FormatDistanceTo and PV.UI.FormatDistanceTo(x, y)
+    local dist = PV.UI.FormatDistanceTo and PV.UI.FormatDistanceTo(loc.x, loc.y)
     self.info.distance = dist or "-"
 end
 
@@ -463,7 +518,8 @@ function PV.UI.UserManagerMain:drawInfo(panel)
         { g.labels.car,      info.car      or "-", nil },
         { g.labels.location, info.location or "-", nil },
         { g.labels.distance, info.distance or "-", nil },
-        { g.labels.claimed,  info.claimed  or "-", nil },
+        info.owner and { g.labels.owner, info.owner, nil }
+            or { g.labels.claimed, info.claimed or "-", nil },
         { g.labels.expires,  info.expires  or "-", info.expiresColor },
     }
 
@@ -481,6 +537,7 @@ end
 function PV.UI.UserManagerMain:refreshAllowList(sqlid)
     if not self.listAllowList then return end
     self.listAllowList:clear()
+    if self.vehicleTab == "shared" then return end
     local rentry = sqlid and PV.getVehicleDBEntry(sqlid)
     if not rentry then return end
     local al = rentry.AllowList
@@ -496,6 +553,24 @@ end
 function PV.UI.UserManagerMain:refreshList()
     self.listVehicles:clear()
     local username = getPlayer():getUsername()
+
+    if self.vehicleTab == "shared" then
+        local found = {}
+        for sqlid, entry in pairs(PV.dbByVehicleSQLID or {}) do
+            if PV.getSharedScope(username, entry) then
+                found[#found + 1] = { sqlid = sqlid,
+                    label = PV.getEntryDisplayName(entry) .. " - " .. tostring(entry.OwnerPlayerID) }
+            end
+        end
+        table.sort(found, function(a, b) return a.label < b.label end)
+        for _, f in ipairs(found) do self.listVehicles:addItem(f.label, f.sqlid) end
+
+        self:updateClaimStatus()
+        self:updateNoticesButton()
+        self:updateSlotsButton()
+        self:onSelectionChange()
+        return
+    end
 
     local function hasDocItemWithId(container, targetDocId)
         if not container or not targetDocId then return false end
@@ -522,7 +597,7 @@ function PV.UI.UserManagerMain:refreshList()
     local pData = PV.dbByPlayerID and PV.dbByPlayerID[username]
     if pData then
         for sqlid, _ in pairs(pData) do
-            if sqlid ~= "LastKnownLogonTime" and sqlid ~= "LastKnownLogoffTime" then
+            if not PV.isPlayerMetaKey(sqlid) then
                 local vData = PV.getVehicleDBEntry(sqlid)
                 if vData then
                     self.listVehicles:addItem(PV.getEntryDisplayName(vData), sqlid)
@@ -671,6 +746,15 @@ function PV.UI.UserManagerMain:selectedSqlid()
     if not sqlid then return nil end
     if type(sqlid) == "string" and string.sub(sqlid, 1, 4) == "doc:" then return nil end
     return sqlid
+end
+
+function PV.UI.UserManagerMain:onMapClick(btn)
+    local sqlid = self:selectedSqlid()
+    if sqlid then PV.UI.ShowVehicleOnMap(sqlid) end
+end
+
+function PV.UI.UserManagerMain:onMapAllClick(btn)
+    PV.UI.ShowAllVehiclesOnMap()
 end
 
 function PV.UI.UserManagerMain:onRenameClick(btn)
@@ -874,11 +958,23 @@ function PV.UI.UserManagerMain:buildLayout()
     -- ========================================================
     -- ALTO A ESQUERDA: veiculos (lista + status + avisos/slots)
     -- ========================================================
-    self.cardVehicles = PV.UI.CardPanel:new(leftX, cy, leftW, topH, getText("UI_PV_Section_Vehicles"))
+    self.vehicleTab = self.vehicleTab or "mine"
+    self.cardVehicles = PV.UI.CardPanel:new(leftX, cy, leftW, topH, nil)
     self.cardVehicles:initialise(); self.cardVehicles:instantiate()
     self:addChild(self.cardVehicles)
 
     local vx, vy, vw, vh = self.cardVehicles:getInnerRect()
+
+    self.vehicleTabs = PV.UI.TabBar(vx, vy, vw)
+    self.vehicleTabs:setTabs({
+        { id = "mine",   label = getText("UI_PV_VehicleTab_Mine") },
+        { id = "shared", label = getText("UI_PV_VehicleTab_Shared") },
+    })
+    self.vehicleTabs:setActive(self.vehicleTab, true)
+    self.vehicleTabs:setOnChange(self, function(owner, id) owner:setVehicleTab(id) end)
+    self.cardVehicles:addChild(self.vehicleTabs)
+    local tabsUsed = self.vehicleTabs.height + S.space.xs
+    vy, vh = vy + tabsUsed, vh - tabsUsed
 
     local metaH = S.rowH("meta")
     local footBtnH = S.snap(S.fontH.body + S.space.sm)
@@ -948,7 +1044,7 @@ function PV.UI.UserManagerMain:buildLayout()
     self.vehiclePreview:initialise(); self.vehiclePreview:instantiate()
     self.vehiclePreview.javaObject:fromLua1("setDrawGrid", false)
     self.vehiclePreview.javaObject:fromLua1("createVehicle", "pvPreviewVeh")
-    self.vehiclePreview.javaObject:fromLua2("setVehicleScript", "pvPreviewVeh", "")
+    self.vehiclePreview:setVisible(false)  -- aparece quando houver modelo
     PV_applyUserVehiclePreviewCamera(self.vehiclePreview)
     self.cardPreview:addChild(self.vehiclePreview)
 
@@ -993,6 +1089,7 @@ function PV.UI.UserManagerMain:buildLayout()
         location = getText("UI_PV_User_Location"),
         distance = getText("UI_PV_User_Distance"),
         claimed  = getText("UI_PV_User_Claimed"),
+        owner    = getText("UI_PV_User_Owner"),
         expires  = getText("UI_PV_User_ExpiresIn"),
     }
     local labelW = 0
@@ -1021,8 +1118,17 @@ function PV.UI.UserManagerMain:buildLayout()
 
     -- Renomear fica neste cartao, e nao na barra de acoes, por duas razoes: a
     -- barra ja tem cinco botoes espremidos, e aqui o botao fica logo abaixo do
-    -- nome que ele muda.
-    self.btnRename = PV.UI.Button(sx, sy + sh - renameH, sw, renameH,
+    -- nome que ele muda. "Ver no mapa" divide a linha com ele, sob a localizacao.
+    local statBtnGap = S.space.xs
+    local statBtnW = math.floor((sw - statBtnGap) / 2)
+    self.btnMap = PV.UI.Button(sx, sy + sh - renameH, statBtnW, renameH,
+        getText("UI_PV_Map_Show"), self, self.onMapClick,
+        { icon = "map_pin", internal = "btnMap" })
+    self.btnMap:setEnable(false)
+    self.cardStats:addChild(self.btnMap)
+
+    self.btnRename = PV.UI.Button(sx + statBtnW + statBtnGap, sy + sh - renameH,
+        sw - statBtnW - statBtnGap, renameH,
         getText("UI_PV_User_Rename"), self, self.onRenameClick,
         { icon = "edit", internal = "btnRename" })
     self.btnRename:setEnable(false)
@@ -1139,6 +1245,29 @@ function PV.UI.UserManagerMain:buildLayout()
         buildGroupTab("UI_PV_AllowOpt_Faction", "UI_PV_AllowOpt_FactionRV",
             self.onToggleFactionClick, self.onToggleFactionRVClick)
 
+    -- ---- Veiculo compartilhado: o que eu posso fazer (so leitura) ----
+    self.sharedPanel = ISPanel:new(ax, ay, aw, ah)
+    self.sharedPanel.background = false
+    self.sharedPanel.backgroundColor = { r = 0, g = 0, b = 0, a = 0 }
+    self.sharedPanel.borderColor = { r = 0, g = 0, b = 0, a = 0 }
+    self.sharedPanel:initialise(); self.sharedPanel:instantiate()
+    self.sharedPanel.prerender = function(panel)
+        S.fill(panel, 0, 0, panel.width, panel.height, "card", "content")
+        S.outline(panel, 0, 0, panel.width, panel.height, "card", "border")
+        S.text(panel, S.truncate(win.sharedScopeText or getText("UI_PV_User_PickVehicle"),
+            panel.width - inPad * 2, "body"), inPad, inPad, "label", "body")
+    end
+    self.cardAllow:addChild(self.sharedPanel)
+
+    self.listShared = ISScrollingListBox:new(inPad, inPad + rowH, aw - inPad * 2, ah - rowH - inPad * 2)   -- rzui-lint: ok (lista curta: permissoes)
+    self.listShared.onMouseDown = function() end
+    self.listShared:initialise(); self.listShared:instantiate()
+    PV.UI.ApplyListStyle(self.listShared)
+    self.listShared.doDrawItem = function(list, y, item, alt)
+        return PV.UI.DrawSimpleListItem(list, y, item, alt)
+    end
+    self.sharedPanel:addChild(self.listShared)
+
     self:setAllowTab(self.allowTab)
 
     -- ========================================================
@@ -1151,7 +1280,7 @@ function PV.UI.UserManagerMain:buildLayout()
 
     local bx, by, bw = self.cardActions:getInnerRect()
     local gap = S.space.sm
-    local nBtns = 5
+    local nBtns = 6
     local usable = bw - (nBtns - 1) * gap
     local baseW  = math.floor(usable / nBtns)
     local extra  = usable - (baseW * nBtns)
@@ -1176,7 +1305,11 @@ function PV.UI.UserManagerMain:buildLayout()
     self.btnPlayerPerms  = addBtn(getText("UI_PV_User_Manage"),        "btnPlayerPerms",  nil,      "user",   self.onPlayerPermsClick)
     self.btnPublicPerms  = addBtn(getText("IGUI_PV_PublicPerms"),      "btnPublicPerms",  nil,      "users",  self.onPublicPermsClick)
 
+    -- Unico da barra que nao depende da selecao.
+    self.btnMapAll       = addBtn(getText("UI_PV_Map_ShowAll"),        "btnMapAll",       nil,      "map_pin", self.onMapAllClick)
+
     self:refreshList()
+    PV.UI.UpdateMapAllButton(self.btnMapAll)
 end
 
 --- Status de protecao no pe do cartao de veiculos.
@@ -1233,6 +1366,11 @@ local function drawEmptyState(ui, art, title, hint, x, y, w, h)
 end
 
 function PV.UI.UserManagerMain:drawEmptyVehicles(list)
+    if self.vehicleTab == "shared" then
+        drawEmptyState(list, "vehicles/vaga_vazia", getText("UI_PV_Shared_EmptyTitle"),
+            getText("UI_PV_Shared_EmptyHint"), 0, 0, list.width, list.height)
+        return
+    end
     drawEmptyState(list, "vehicles/vaga_vazia", getText("UI_PV_User_EmptyTitle"),
         getText("UI_PV_User_EmptyHint", getText("IGUI_PV_ContextMenu_ClaimVehicle")), 0, 0, list.width, list.height)
 end

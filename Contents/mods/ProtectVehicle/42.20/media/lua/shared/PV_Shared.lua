@@ -12,11 +12,14 @@ PV.UI = PV.UI or {}
 -- DB references (set by server on init, by client on receive)
 -- ============================================================
 -- PVByVehicleSQLID[sqlid] = { OwnerPlayerID, ClaimDateTime, CarModel,
---   LastLocationX, LastLocationY, LastLocationZ, LastLocationUpdateDateTime,
 --   PublicFlags={...}, AllowList={...} }
+--   Qualquer cliente consegue ler esta tabela inteira: posicao NAO entra aqui.
 -- PVByPlayerID[username] = { LastKnownLogonTime, LastKnownLogoffTime, [sqlid]=true, ... }
 PV.dbByVehicleSQLID = nil
 PV.dbByPlayerID     = nil
+-- vehicleLocations[sqlid] = { x, y, z, t }. No servidor, todas (PV_Locations.lua);
+-- no cliente, so as que o servidor deixou este jogador ver.
+PV.vehicleLocations = PV.vehicleLocations or {}
 
 -- ============================================================
 -- TrunkParts helper
@@ -160,6 +163,12 @@ function PV.canonicalVehicleSqlid(sqlid)
     if type(sqlid) == "number" then return sqlid end
     if type(sqlid) == "string" then return tonumber(sqlid) or sqlid end
     return sqlid
+end
+
+--- Ultima posicao conhecida ({ x, y, z, t }) ou nil.
+function PV.getVehicleLocation(sqlid)
+    if sqlid == nil then return nil end
+    return PV.vehicleLocations[PV.canonicalVehicleSqlid(sqlid)]
 end
 
 --- Remove entrada do índice por veículo (todas as variantes de chave string/number).
@@ -310,6 +319,49 @@ end
 local function PV_isSafehouseMember(ownerID, username)
     local sh = ownerID and SafeHouse.hasSafehouse(ownerID) or nil
     return PV_isGroupMember(sh, username)
+end
+
+-- ============================================================
+-- Veiculos compartilhados
+-- ============================================================
+--- true se o jogador e o dono ou se o dono liberou a posicao para ele. Acesso
+--- por faccao ou safehouse nao basta: ver no mapa e liberado pessoa a pessoa.
+function PV.isLocationShared(username, entry)
+    if entry.OwnerPlayerID == username then return true end
+    local mine = entry.AllowList and entry.AllowList[username]
+    return type(mine) == "table" and mine.AllowSeeLocation == true
+end
+
+--- Por que um veiculo alheio esta liberado para o jogador: "faction",
+--- "safehouse", "listed" ou nil. Permissao publica nao conta.
+function PV.getSharedScope(username, entry)
+    local owner = entry.OwnerPlayerID
+    if owner == username then return nil end
+    local sv = SandboxVars.ProtectVehicle or {}
+    if sv.AllowFaction and entry.AllowFaction == true and PV_isFactionMember(owner, username) then
+        return "faction"
+    end
+    if sv.AllowSafehouse and entry.AllowSafehouse == true and PV_isSafehouseMember(owner, username) then
+        return "safehouse"
+    end
+    if entry.AllowList and entry.AllowList[username] ~= nil then return "listed" end
+    return nil
+end
+
+--- O que o jogador pode fazer num veiculo compartilhado (mesma regra do
+--- canPerformAction e do canEnterRV, sem precisar do veiculo carregado).
+function PV.canDoOnShared(username, sqlid, entry, scope, flagName)
+    if flagName == "AllowSeeLocation" then return PV.isLocationShared(username, entry) end
+    if flagName == "AllowEnterRV" then
+        local sv = SandboxVars.ProtectVehicle or {}
+        if sv.AllowFaction and entry.AllowFactionRV == true
+        and PV_isFactionMember(entry.OwnerPlayerID, username) then return true end
+        if sv.AllowSafehouse and entry.AllowSafehouseRV == true
+        and PV_isSafehouseMember(entry.OwnerPlayerID, username) then return true end
+    elseif scope == "faction" or scope == "safehouse" then
+        return true
+    end
+    return PV.getPlayerFlag(sqlid, username, flagName)
 end
 
 -- ============================================================
@@ -490,13 +542,31 @@ function PV.getClaimLimit(playerObj)
     return PV.getBaseClaimLimit(playerObj) + PV.getBonusSlots(playerObj)
 end
 
+-- Campos do registro do jogador que nao sao sqlid de veiculo.
+local PV_PLAYER_META_KEYS = {
+    LastKnownLogonTime  = true,
+    LastKnownLogoffTime = true,
+    IsStaff             = true,
+}
+
+function PV.isPlayerMetaKey(key)
+    return PV_PLAYER_META_KEYS[key] == true
+end
+
+--- true se o dono e staff, mesmo offline. O cargo so se le com o jogador
+--- online, entao vale o que o servidor gravou na ultima vez que ele esteve la.
+function PV.isStaffOwner(username)
+    local pEntry = username and PV.dbByPlayerID and PV.dbByPlayerID[username]
+    return type(pEntry) == "table" and pEntry.IsStaff == true
+end
+
 function PV.getClaimCount(playerObj)
     if PV.dbByPlayerID == nil or not playerObj then return 0 end
     local pEntry = PV.dbByPlayerID[playerObj:getUsername()]
     if pEntry == nil then return 0 end
     local count = 0
     for k, v in pairs(pEntry) do
-        if k ~= "LastKnownLogonTime" and k ~= "LastKnownLogoffTime" then
+        if not PV.isPlayerMetaKey(k) then
             count = count + 1
         end
     end
@@ -538,58 +608,27 @@ end
 -- ============================================================
 -- Update vehicle coordinate (server-side, called from hooks)
 -- ============================================================
-local _coordPersistTimers = {}
-
 function PV.updateVehicleCoordinate(vehicleObj, opts)
     if not (isServer() and not isClient()) then return false end
     if not vehicleObj then return false end
     opts = opts or {}
 
     local sqlid = PV.getVehicleID(vehicleObj)
-    if not sqlid then return false end
-    if PV.dbByVehicleSQLID == nil then return false end
-    local entry = PV.getVehicleDBEntry(sqlid)
-    if not entry then return false end
+    if not sqlid or not PV.getVehicleDBEntry(sqlid) then return false end
 
     local nx = math.floor(vehicleObj:getX())
     local ny = math.floor(vehicleObj:getY())
     local nz = math.floor(vehicleObj:getZ())
 
-    local ox = tonumber(entry.LastLocationX)
-    local oy = tonumber(entry.LastLocationY)
-    local oz = tonumber(entry.LastLocationZ) or 0
-    local moved = (ox == nil or oy == nil or ox ~= nx or oy ~= ny or oz ~= nz)
-    if not moved then return false end
-
-    local minDistance = tonumber(opts.minDistance) or 0
-    if ox ~= nil and oy ~= nil and minDistance > 0 then
-        local dx = nx - ox
-        local dy = ny - oy
-        local dz = nz - oz
+    local old = PV.getVehicleLocation(sqlid)
+    if old then
+        local dx, dy, dz = nx - old.x, ny - old.y, nz - old.z
         local distSq = (dx * dx) + (dy * dy) + (dz * dz)
-        if distSq < (minDistance * minDistance) then
-            return false
-        end
+        if distSq == 0 then return false end
+        local minDistance = tonumber(opts.minDistance) or 0
+        if distSq < (minDistance * minDistance) then return false end
     end
 
-    local now = getTimestamp()
-    entry.LastLocationX = nx
-    entry.LastLocationY = ny
-    entry.LastLocationZ = nz
-    entry.LastLocationUpdateDateTime = now
-
-    sendServerCommand("ProtectVehicle", "updateCoord", {
-        sqlid = sqlid,
-        x = nx, y = ny, z = nz,
-        t = now
-    })
-
-    local persistCooldown = tonumber(opts.persistCooldownSeconds) or 30
-    local lastPersist = _coordPersistTimers[sqlid] or 0
-    if persistCooldown <= 0 or (now - lastPersist) >= persistCooldown then
-        ModData.add("PVByVehicleSQLID", PV.dbByVehicleSQLID)
-        _coordPersistTimers[sqlid] = now
-    end
-
+    PV.Locations.set(sqlid, nx, ny, nz, getTimestamp())
     return true
 end

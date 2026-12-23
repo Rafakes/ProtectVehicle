@@ -43,7 +43,19 @@ local FLAG_DEFS = {
     { key = "AllowTow",             label = "UI_PV_Flag_Tow",          desc = "IGUI_PV_FlagDesc_Tow"          },
     { key = "AllowScrapVehicle",    label = "UI_PV_Flag_Scrap",        desc = "IGUI_PV_FlagDesc_Scrap"        },
     { key = "AllowViewMechanics",   label = "UI_PV_Flag_Mechanics",    desc = "IGUI_PV_FlagDesc_Mechanics"    },
+    { key = "AllowSeeLocation",     label = "UI_PV_Flag_SeeLocation",  desc = "IGUI_PV_FlagDesc_SeeLocation", playerOnly = true },
 }
+PV.UI.FLAG_DEFS = FLAG_DEFS
+
+--- Permissoes do modo: as "playerOnly" nao podem ser publicas.
+local function flagDefsFor(targetPlayer)
+    if targetPlayer ~= nil then return FLAG_DEFS end
+    local defs = {}
+    for _, def in ipairs(FLAG_DEFS) do
+        if not def.playerOnly then defs[#defs + 1] = def end
+    end
+    return defs
+end
 
 PV.UI.PermissionPanel = PV.UI.WindowBase:derive("PV.UI.PermissionPanel")
 
@@ -93,7 +105,8 @@ function PV.UI.PermissionPanel:createChildren()
     end
 
     self.flagsWorking = {}
-    for _, def in ipairs(FLAG_DEFS) do
+    local flagDefs = flagDefsFor(self.targetPlayer)
+    for _, def in ipairs(flagDefs) do
         self.flagsWorking[def.key] = flags[def.key] == true
     end
 
@@ -163,12 +176,12 @@ function PV.UI.PermissionPanel:createChildren()
     if (fw - listW - GAP) < minDescW then listW = fw - minDescW - GAP end
     local descW = fw - listW - GAP
 
-    self.listFlags = ISScrollingListBox:new(fx, fy, listW, fh)   -- rzui-lint: ok (lista fixa de 14 permissoes)
+    self.listFlags = ISScrollingListBox:new(fx, fy, listW, fh)   -- rzui-lint: ok (lista fixa de permissoes)
     self.listFlags:initialise(); self.listFlags:instantiate()
     PV.UI.ApplyListStyle(self.listFlags)
     self.listFlags.itemheight = S.snap(S.fontH.body + S.space.md)
 
-    for _, def in ipairs(FLAG_DEFS) do
+    for _, def in ipairs(flagDefs) do
         local label = getText(def.label)
         local desc  = getTextOrNull(def.desc) or ""
         self.listFlags:addItem(label, {
@@ -330,9 +343,9 @@ end
 -- ============================================================
 -- Abrir
 -- ============================================================
-local function panelHeight()
+local function panelHeight(targetPlayer)
     local infoH = PV.UI.CardPanel.heightFor((S.btnH * 2) + S.space.xs)
-    local listH = S.snap(S.fontH.body + S.space.md) * #FLAG_DEFS
+    local listH = S.snap(S.fontH.body + S.space.md) * #flagDefsFor(targetPlayer)
     return S.titleBarH() + S.padWindow + infoH + S.space.md
          + PV.UI.CardPanel.heightFor(listH) + S.padWindow
 end
@@ -342,7 +355,7 @@ function PV.UI.OpenPermissionPanel(sqlid, targetPlayer)
     local sh = getCore():getScreenHeight()
 
     local width  = math.floor(660 * S.scale)
-    local height = panelHeight()
+    local height = panelHeight(targetPlayer)
     width  = math.min(width,  sw - 60)
     height = math.min(height, sh - 60)
 

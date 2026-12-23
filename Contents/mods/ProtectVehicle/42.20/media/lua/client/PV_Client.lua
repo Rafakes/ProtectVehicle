@@ -105,6 +105,7 @@ PV.OnServerCommand = function(module, command, args)
         end
 
         if PV.dbByVehicleSQLID then PV.clearVehicleDBEntry(sqlid) end
+        if sqlid ~= nil then PV.vehicleLocations[sqlid] = nil end
         if args and args.owner then PV.clearPlayerVehicleIndex(args.owner, sqlid) end
 
         -- Refresh open UI panels
@@ -117,15 +118,20 @@ PV.OnServerCommand = function(module, command, args)
         end
 
     elseif command == "updateCoord" then
-        local sid = PV.canonicalVehicleSqlid(args.sqlid)
-        local e = PV.getVehicleDBEntry(sid)
-        if e then
-            e.LastLocationX = args.x
-            e.LastLocationY = args.y
-            e.LastLocationZ = args.z
-            e.LastLocationUpdateDateTime = args.t
-        end
+        -- Sem coordenada = este jogador deixou de poder ver o veiculo.
+        PV.vehicleLocations[PV.canonicalVehicleSqlid(args.sqlid)] =
+            args.x and { x = args.x, y = args.y, z = args.z, t = args.t } or nil
         -- Refresh admin panel location column
+        if PV.UI.AdminInstance and PV.UI.AdminInstance:isVisible() then
+            PV.UI.AdminInstance:initList()
+        end
+
+    elseif command == "vehicleLocations" then
+        if args.reset then PV.vehicleLocations = {} end
+        for _, loc in pairs(args.list or {}) do
+            PV.vehicleLocations[PV.canonicalVehicleSqlid(loc.id)] =
+                { x = loc.x, y = loc.y, z = loc.z, t = loc.t }
+        end
         if PV.UI.AdminInstance and PV.UI.AdminInstance:isVisible() then
             PV.UI.AdminInstance:initList()
         end
@@ -226,7 +232,11 @@ local function PV_addContextOption(context, text, fn)
     -- Passing (text, fn, fn) keeps compatibility with both:
     --  - addOption(text, onSelect, param1)
     --  - addOption(text, target, onSelect)
-    return context:addOption(text, fn, fn)
+    -- target is a callable table, not the raw function: other mods (e.g. the
+    -- Halloween event) scan context.options and do option.target.getFullType,
+    -- which errors when target is a function. A table indexes to nil safely.
+    local target = setmetatable({}, { __call = function() fn() end })
+    return context:addOption(text, target, target)
 end
 
 local function PV_addVehicleOptions(playerObj, context, vehicle)
@@ -257,7 +267,8 @@ local function PV_addVehicleOptions(playerObj, context, vehicle)
         end
         local option = PV_addContextOption(context, getText("IGUI_PV_ContextMenu_ClaimVehicle"), fn)
         toolTip.description = getText("IGUI_PV_Tooltip_CanClaim")
-        if SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.RequireVehicleDocumentForClaim then
+        if SandboxVars.ProtectVehicle and SandboxVars.ProtectVehicle.RequireVehicleDocumentForClaim
+        and not PV.isStaffPlayer(playerObj) then
             local docType = SandboxVars.ProtectVehicle.VehicleDocumentItemType or "Base.VehicleDocument"
             if not playerObj:getInventory():containsTypeRecurse(docType) then
                 toolTip.description = toolTip.description .. " <LINE> <RGB:1,0.2,0.2> " .. getText("IGUI_PV_Tooltip_RequiresDoc")
@@ -284,6 +295,9 @@ local function PV_addVehicleOptions(playerObj, context, vehicle)
                 unclaimOption.toolTip = toolTip
             end
             PV_addContextOption(context, getText("IGUI_PV_ContextMenu_ManageVehicle"), function() PV.UI.OpenPermissionPanel(sqlid) end)
+            if PV.isStaffPlayer(playerObj) then
+                PV_addContextOption(context, getText("IGUI_PV_ContextMenu_ChangeOwner"), function() PV.UI.OpenChangeOwner(sqlid) end)
+            end
         else
             local entry  = PV.getVehicleDBEntry(sqlid)
             local option = context:addOption(getText("IGUI_PV_ContextMenu_OwnedBy", entry.OwnerPlayerID), nil, nil)
@@ -340,7 +354,7 @@ function PV.OnPreFillWorldObjectContextMenu(player, context, worldObjects, test)
     -- Collect owned sqlids
     local ownedSqlids = {}
     for sqlid, v in pairs(pData) do
-        if sqlid ~= "LastKnownLogonTime" and sqlid ~= "LastKnownLogoffTime" and v then
+        if not PV.isPlayerMetaKey(sqlid) and v then
             table.insert(ownedSqlids, sqlid)
         end
     end
@@ -411,6 +425,7 @@ function PV.OnReceiveGlobalModData(key, modData)
     end
     if key == "PVByPlayerID" then
         PV.dbByPlayerID = modData
+        if PV.UI.PlayerPickerInstance then PV.UI.PlayerPickerInstance:reloadPlayers() end
         if PV.UI.UserInstance and PV.UI.UserInstance:isVisible() then
             PV.UI.UserInstance:refreshList()
         end
@@ -520,6 +535,7 @@ function PV.warnIfVehicleUnprotected(playerObj, vehicleObj)
     end
 
     local requiresDoc = sv and sv.RequireVehicleDocumentForClaim == true
+        and not PV.isStaffPlayer(playerObj)
     local msgKey = requiresDoc and "IGUI_PV_Warn_Unprotected_Doc" or "IGUI_PV_Warn_Unprotected"
     playerObj:setHaloNote(getText(msgKey), 255, 200, 80, 400)
 end

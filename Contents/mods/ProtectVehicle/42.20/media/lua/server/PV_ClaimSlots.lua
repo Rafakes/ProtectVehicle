@@ -213,8 +213,8 @@ end
 -- ============================================================
 -- Veiculos do jogador, do mais recente para o mais antigo
 --
--- PV.dbByPlayerID[user] mistura os sqlid com dois campos de horario, entao a
--- varredura tem de pular esses dois nomes - mesma regra do PV.getClaimCount.
+-- PV.dbByPlayerID[user] mistura os sqlid com campos do jogador, entao a
+-- varredura tem de pular esses nomes - mesma regra do PV.getClaimCount.
 -- ============================================================
 local function ownedVehiclesNewestFirst(username)
     local out = {}
@@ -222,7 +222,7 @@ local function ownedVehiclesNewestFirst(username)
     if type(pData) ~= "table" then return out end
 
     for k, _v in pairs(pData) do
-        if k ~= "LastKnownLogonTime" and k ~= "LastKnownLogoffTime" then
+        if not PV.isPlayerMetaKey(k) then
             local entry = PV.getVehicleDBEntry(k)
             if entry then
                 out[#out + 1] = {
@@ -488,6 +488,13 @@ function PV.Slots.reconcile(username)
     local rec = recordOf(username, false)
     if not rec then return end
 
+    -- Staff nao tem limite: nunca entra em carencia, e sai da que tiver.
+    if PV.isStaffOwner(username) then
+        rec.GraceUntil = nil
+        rec.GraceSlots = nil
+        return
+    end
+
     local now = getTimestamp()
     local base = baseLimitFor(username)
     local rented = PV.Slots.rentedSlots(username)
@@ -594,7 +601,7 @@ local function processPlayer(username, rec, now)
 
     -- 2. Carencia vencida: agora sim o claim e liberado.
     local graceUntil = tonumber(rec.GraceUntil) or 0
-    if graceUntil > 0 and now >= graceUntil then
+    if graceUntil > 0 and now >= graceUntil and not PV.isStaffOwner(username) then
         rec.GraceUntil = nil
         rec.GraceSlots = nil
         dirty = true

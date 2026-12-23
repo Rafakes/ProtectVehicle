@@ -19,7 +19,7 @@
     ModData global "PVNotices". O cliente NUNCA pede essa chave: cada jogador
     recebe apenas a propria lista, pelo comando direcionado "pvNotices".
     Ver a ressalva de privacidade no README: um cliente modificado consegue
-    pedir qualquer ModData global, e isso ja valia para PVByVehicleSQLID.
+    pedir qualquer ModData global (por isso a posicao dos veiculos fica em arquivo).
 
     FORMATO DE UM AVISO
     -------------------

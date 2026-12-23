@@ -22,7 +22,11 @@ local DOC_ITEM_TYPE = "ProtectVehicle.VehicleConversionDoc"
 
 local function PV_addDocContextOption(context, text, fn)
     -- Match the B42-compatible addOption pattern already used by PV_Client.lua.
-    return context:addOption(text, fn, fn)
+    -- target is a callable table, not the raw function: other mods (e.g. the
+    -- Halloween event) scan context.options and do option.target.getFullType,
+    -- which errors when target is a function. A table indexes to nil safely.
+    local target = setmetatable({}, { __call = function() fn() end })
+    return context:addOption(text, target, target)
 end
 
 local function PV_getVehicleOverallConditionPercent(vehicleObj)

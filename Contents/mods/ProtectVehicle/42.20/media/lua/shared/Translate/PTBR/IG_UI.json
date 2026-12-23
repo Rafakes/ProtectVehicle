@@ -11,6 +11,7 @@
     "IGUI_PV_Transfer_Done": "%1 transferido para %2.",
     "IGUI_PV_Transfer_Received": "%2 transferiu o %1 para você.",
     "IGUI_PV_Transfer_NotOnline": "Esse jogador precisa estar online para receber o veículo.",
+    "IGUI_PV_Transfer_UnknownPlayer": "Jogador não encontrado. Confira o nome exato; ele precisa já ter entrado neste servidor.",
     "IGUI_PV_Transfer_SameOwner": "Esse jogador já é o dono do veículo.",
     "IGUI_PV_Transfer_TargetLimit": "Esse jogador atingiu o limite de veículos protegidos.",
     "IGUI_PV_MissingDocument": "Você precisa de um Documento de Veículo para proteger este veículo.",
@@ -27,6 +28,7 @@
     "IGUI_PV_ContextMenu_OwnedBy": "Proprietário: %1",
     "IGUI_PV_ContextMenu_MyVehicles": "Meus Veículos Protegidos",
     "IGUI_PV_ContextMenu_AdminPanel": "[Admin] Painel de Proteção de Veículos",
+    "IGUI_PV_ContextMenu_ChangeOwner": "[Admin] Alterar dono",
     "IGUI_PV_Tooltip_CanClaim": "Permite proteger este veículo.",
     "IGUI_PV_Tooltip_RequiresDoc": "Exige um Documento de Veículo.",
     "IGUI_PV_Tooltip_LimitReached": "Limite de veículos atingido.",
@@ -49,6 +51,10 @@
     "IGUI_PV_Admin_TeleportToVehicle": "Teleportar",
     "IGUI_PV_Admin_ForceUnclaim": "Forçar remoção",
     "IGUI_PV_Admin_Permissions": "Permissões",
+    "IGUI_PV_Admin_ChangeOwner": "Alterar dono",
+    "IGUI_PV_Picker_Hint": "Digite ou escolha o jogador",
+    "IGUI_PV_Picker_Online": "online",
+    "IGUI_PV_Admin_ConfirmChangeOwner": "Alterar o dono de %1 de %2 para %3? Todas as permissões são zeradas.",
     "IGUI_PV_Admin_Rebuild": "Recriar BD",
     "IGUI_PV_Admin_RebuildSent": "Comando de recriação enviado.",
     "IGUI_PV_Admin_LocateSuccess": "Localização do veículo atualizada no banco de dados.",
@@ -141,6 +147,7 @@
     "IGUI_PV_Notice_AdminUnclaim": "%2 (staff) liberou a proteção do seu %1",
     "IGUI_PV_Notice_TransferIn": "%2 transferiu um %1 para você",
     "IGUI_PV_Notice_TransferOut": "Você transferiu o seu %1 para %2",
+    "IGUI_PV_Notice_AdminTransferOut": "A staff transferiu o seu %1 para %2",
     "IGUI_PV_Notice_LoginSummary": "Você tem %1 aviso(s) novo(s) sobre os seus veículos",
     "IGUI_PV_Slots_MaxReached": "Você já está no máximo de %1 slots alugados",
     "IGUI_PV_Slots_NoFunds": "Pontos insuficientes: você precisa de %1",
@@ -150,5 +157,6 @@
     "IGUI_PV_Notice_SlotGraceStart": "O seu %1 perde a proteção em %2h se você não alugar um slot ou desproteger outro veículo",
     "IGUI_PV_Notice_SlotGraceOver": "Você voltou para dentro do limite: nenhum veículo em risco",
     "IGUI_PV_Notice_SlotReleased": "O seu %1 perdeu a proteção: o slot alugado venceu",
-    "IGUI_PV_Rename_Prompt": "Apelido para este veículo (até %1 caracteres). Deixe vazio para voltar ao nome do modelo."
+    "IGUI_PV_Rename_Prompt": "Apelido para este veículo (até %1 caracteres). Deixe vazio para voltar ao nome do modelo.",
+    "IGUI_PV_FlagDesc_SeeLocation": "Permite que este jogador veja a última posição conhecida do veículo e a abra no mapa."
 }

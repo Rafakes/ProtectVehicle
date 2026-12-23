@@ -87,7 +87,8 @@ local function noticeBlocks(s, worst)
         { getText("UI_PV_Slots_ExpiryTitle"), noticeBody(worst and 168 or (s and s.graceHours)) },
     }
     local timeout = worst and 99999 or claimTimeoutHours(s)
-    if timeout > 0 then
+    -- Staff nao perde protecao por inatividade.
+    if timeout > 0 and (worst or not PV.isStaffPlayer(getPlayer())) then
         blocks[#blocks + 1] = { getText("UI_PV_Slots_InactiveTitle"),
             getText("UI_PV_Slots_InactiveBody", worst and getText("UI_PV_Slots_NDays", "999") or durationText(timeout)) }
     end
@@ -348,7 +349,8 @@ function PV.UI.SlotsWindow:drawLimit(panel)
     local rented = tonumber(s.rented) or 0
     local grace  = tonumber(s.grace) or 0
     local used   = tonumber(s.used) or 0
-    local total  = base + rented + grace
+    local total  = PV.isStaffPlayer(getPlayer()) and getText("UI_PV_User_ClaimLimitUnlimited")
+                   or (base + rented + grace)
 
     local y = iy
     S.text(panel, S.truncate(getText("UI_PV_Slots_Headline", tostring(total), tostring(used)), iw, "section"),

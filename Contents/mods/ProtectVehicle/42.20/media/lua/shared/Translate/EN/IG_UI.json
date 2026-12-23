@@ -11,6 +11,7 @@
     "IGUI_PV_Transfer_Done": "%1 transferred to %2.",
     "IGUI_PV_Transfer_Received": "%2 transferred the %1 to you.",
     "IGUI_PV_Transfer_NotOnline": "That player must be online to receive the vehicle.",
+    "IGUI_PV_Transfer_UnknownPlayer": "Player not found. Check the exact name; they must have joined this server before.",
     "IGUI_PV_Transfer_SameOwner": "That player already owns this vehicle.",
     "IGUI_PV_Transfer_TargetLimit": "That player has reached the maximum number of protected vehicles.",
     "IGUI_PV_MissingDocument": "You need a Vehicle Document to claim this vehicle.",
@@ -27,6 +28,7 @@
     "IGUI_PV_ContextMenu_OwnedBy": "Owner: %1",
     "IGUI_PV_ContextMenu_MyVehicles": "My Claimed Vehicles",
     "IGUI_PV_ContextMenu_AdminPanel": "[Admin] Protect Vehicle Panel",
+    "IGUI_PV_ContextMenu_ChangeOwner": "[Admin] Change Owner",
     "IGUI_PV_Tooltip_CanClaim": "Allows you to protect this vehicle.",
     "IGUI_PV_Tooltip_RequiresDoc": "Requires a Vehicle Document.",
     "IGUI_PV_Tooltip_LimitReached": "Max vehicle limit reached.",
@@ -49,6 +51,10 @@
     "IGUI_PV_Admin_TeleportToVehicle": "Teleport",
     "IGUI_PV_Admin_ForceUnclaim": "Force Unclaim",
     "IGUI_PV_Admin_Permissions": "Permissions",
+    "IGUI_PV_Admin_ChangeOwner": "Change Owner",
+    "IGUI_PV_Picker_Hint": "Type or pick a player",
+    "IGUI_PV_Picker_Online": "online",
+    "IGUI_PV_Admin_ConfirmChangeOwner": "Change the owner of %1 from %2 to %3? All permissions are cleared.",
     "IGUI_PV_Admin_Rebuild": "Rebuild DB",
     "IGUI_PV_Admin_RebuildSent": "Rebuild command sent.",
     "IGUI_PV_Admin_LocateSuccess": "Vehicle location updated in DB.",
@@ -142,6 +148,7 @@
     "IGUI_PV_Notice_AdminUnclaim": "%2 (staff) released the protection on your %1",
     "IGUI_PV_Notice_TransferIn": "%2 transferred a %1 to you",
     "IGUI_PV_Notice_TransferOut": "You transferred your %1 to %2",
+    "IGUI_PV_Notice_AdminTransferOut": "Staff transferred your %1 to %2",
     "IGUI_PV_Notice_LoginSummary": "You have %1 new notice(s) about your vehicles",
     "IGUI_PV_Slots_MaxReached": "You already hold the maximum of %1 rented slots",
     "IGUI_PV_Slots_NoFunds": "Not enough points: you need %1",
@@ -151,5 +158,6 @@
     "IGUI_PV_Notice_SlotGraceStart": "Your %1 loses its protection in %2h unless you rent a slot or release another vehicle",
     "IGUI_PV_Notice_SlotGraceOver": "You are back within your limit: no vehicle at risk",
     "IGUI_PV_Notice_SlotReleased": "Your %1 lost its protection: the rented slot expired",
-    "IGUI_PV_Rename_Prompt": "Nickname for this vehicle (up to %1 characters). Leave it empty to go back to the model name."
+    "IGUI_PV_Rename_Prompt": "Nickname for this vehicle (up to %1 characters). Leave it empty to go back to the model name.",
+    "IGUI_PV_FlagDesc_SeeLocation": "Lets this player see the vehicle's last known position and open it on the map."
 }

@@ -99,6 +99,7 @@ function PV.InitDB()
 
     -- Normaliza estrutura do DB do proprio PV (campos novos, version bump)
     PV.normalizeDB()
+    PV.Locations.init()
     -- Auditoria pos-normalizacao: reportar veiculos com dono desconhecido
     local orphans = 0
     for sqlid, entry in pairs(PV.dbByVehicleSQLID) do
@@ -184,7 +185,10 @@ function PV.ServerClaimVehicle(playerObj, vehicleObj)
     -- Padrão AACS: validação APENAS depois de confirmar que o claim vai acontecer.
     -- Default: "Base.VehicleDocument" (module Base para compatibilidade MP).
     -- Admin pode configurar outro item via VehicleDocumentItemType no sandbox.
-    if SandboxVars.ProtectVehicle.RequireVehicleDocumentForClaim then
+    -- Staff protege sem documento: nem exige, nem consome o que tiver no inventario.
+    local requiresDocument = SandboxVars.ProtectVehicle.RequireVehicleDocumentForClaim == true
+    local documentWaived = requiresDocument and PV.isStaffPlayer(playerObj)
+    if requiresDocument and not documentWaived then
         local docType = SandboxVars.ProtectVehicle.VehicleDocumentItemType or "Base.VehicleDocument"
         local inv = playerObj:getInventory()
         local item = inv and inv:getFirstTypeRecurse(docType) or nil
@@ -233,16 +237,15 @@ function PV.ServerClaimVehicle(playerObj, vehicleObj)
         OwnerPlayerID = username,
         ClaimDateTime = timestamp,
         CarModel = vehicleObj:getScript():getFullName(),
-        LastLocationX = math.floor(vehicleObj:getX()),
-        LastLocationY = math.floor(vehicleObj:getY()),
-        LastLocationZ = math.floor(vehicleObj:getZ()),
-        LastLocationUpdateDateTime = timestamp,
         PublicFlags = {}, -- Default to all false per normalization logic
         AllowList = {},
         AllowSafehouse = false,
         AllowFaction = false,
         AllowSafehouseRV = false,
         AllowFactionRV = false,
+        -- Protegido por staff sem documento: o unclaim nao pode "devolver" um
+        -- documento que nunca foi entregue. Segue o carro se ele trocar de dono.
+        DocumentWaived = documentWaived or nil,
     }
 
     if not PV.dbByPlayerID[username] then
@@ -264,6 +267,7 @@ function PV.ServerClaimVehicle(playerObj, vehicleObj)
     -- Sync update to all clients
     sendServerCommand("ProtectVehicle", "updateVehicleData", { sqlid = sqlid, data = PV.getVehicleDBEntry(sqlid) })
     sendServerCommand("ProtectVehicle", "updatePlayerData", { username = username, data = PV.dbByPlayerID[username] })
+    PV.Locations.set(sqlid, vehicleObj:getX(), vehicleObj:getY(), vehicleObj:getZ(), timestamp)
 end
 
 -- ============================================================
@@ -429,6 +433,7 @@ function PV.ServerUnclaimVehicle(playerObj, sqlid, isTimeout, reason)
         and sv.RequireVehicleDocumentForClaim
         and sv.ConsumeVehicleDocumentOnClaim
         and sv.ReturnDocumentOnUnclaim
+        and entry.DocumentWaived ~= true
         and playerObj:getUsername() == owner
         then
             if _giveDocumentToPlayer(playerObj) then
@@ -592,6 +597,23 @@ local function PV_buildOnlineUsernameSet()
 end
 
 
+-- Grava se o jogador e staff enquanto da para ler o cargo. Quem deixa de ser
+-- staff volta as regras comuns na proxima vez que for visto online.
+local function PV_rememberStaff(playerObj)
+    if not playerObj or type(PV.dbByPlayerID) ~= "table" then return end
+    local username = playerObj:getUsername()
+    local pData = PV.dbByPlayerID[username]
+    if type(pData) ~= "table" then return end
+
+    local isStaff = PV.isStaffPlayer(playerObj)
+    if (pData.IsStaff == true) == isStaff then return end
+    pData.IsStaff = isStaff or nil
+    ModData.add("PVByPlayerID", PV.dbByPlayerID)
+    sendServerCommand("ProtectVehicle", "updatePlayerData", { username = username, data = pData })
+    -- Staff ve a posicao de todos: ganhou ou perdeu o cargo, a lista muda.
+    PV.Locations.sendAll(playerObj)
+end
+
 -- ============================================================
 -- TIMEOUT CHECK (Every 10 minutes)
 -- ============================================================
@@ -608,7 +630,8 @@ function PV.CheckTimeouts()
         local owner = entry.OwnerPlayerID
         local pData = PV.dbByPlayerID[owner]
 
-        if pData and pData.LastKnownLogoffTime then
+        -- Veiculo de staff nao expira por inatividade.
+        if pData and pData.LastKnownLogoffTime and not PV.isStaffOwner(owner) then
             local isOnline = onlineUsers[owner] == true
 
             if not isOnline and (now - pData.LastKnownLogoffTime) >= timeoutSeconds then
@@ -651,6 +674,8 @@ local function PV_syncVehicleData(sqlid)
     local entry = PV.getVehicleDBEntry(sqlid)
     if not entry then return end
     sendServerCommand("ProtectVehicle", "updateVehicleData", { sqlid = sqlid, data = entry })
+    -- Quem pode ver a posicao depende do dono e da AllowList.
+    PV.Locations.syncViewers(sqlid)
 end
 
 local function PV_applyGroupAccessValue(entry, key, value)
@@ -739,6 +764,10 @@ PV.OnClientCommand = function(module, command, player, args)
     elseif command == "transferOwner" then
         -- Troca de dono pedida pelo dono atual (ou por staff).
         --
+        -- Staff pode passar o veiculo a quem esta offline (desde que o servidor
+        -- ja conheca o jogador, para um nome errado nao prender o carro) e a
+        -- quem ja esta no limite. As regras abaixo valem para o dono comum.
+        --
         -- O alvo tem de estar ONLINE: assim da para ler a role dele (o
         -- limite de apoiador depende disso), avisar na hora, e nao corremos
         -- o risco de entregar o veiculo a quem esta inativo ha tanto tempo
@@ -772,12 +801,18 @@ PV.OnClientCommand = function(module, command, player, args)
             return
         end
 
+        local isStaff = PV.isStaffPlayer(player)
         local targetObj = PV_getOnlinePlayerByUsername(target)
         if not targetObj then
-            fail("IGUI_PV_Transfer_NotOnline")
-            return
-        end
-        if not PV.checkMaxClaim(targetObj) then
+            if not isStaff then
+                fail("IGUI_PV_Transfer_NotOnline")
+                return
+            end
+            if not PV.dbByPlayerID[target] then
+                fail("IGUI_PV_Transfer_UnknownPlayer")
+                return
+            end
+        elseif not isStaff and not PV.checkMaxClaim(targetObj) then
             fail("IGUI_PV_Transfer_TargetLimit")
             return
         end
@@ -806,8 +841,19 @@ PV.OnClientCommand = function(module, command, player, args)
                 [sqlid] = true,
             }
         else
-            PV.dbByPlayerID[target][sqlid] = true
-            PV.dbByPlayerID[target].LastKnownLogonTime = timestamp
+            local targetData = PV.dbByPlayerID[target]
+            targetData[sqlid] = true
+            if targetObj then
+                targetData.LastKnownLogonTime = timestamp
+            else
+                -- Offline ha mais tempo que o prazo de inatividade: sem renovar
+                -- o prazo, o CheckTimeouts soltaria o veiculo em minutos.
+                local timeoutSeconds = (tonumber(SandboxVars.ProtectVehicle.ClaimTimeoutHours) or 0) * 3600
+                local logoff = tonumber(targetData.LastKnownLogoffTime) or 0
+                if timeoutSeconds > 0 and (timestamp - logoff) >= timeoutSeconds then
+                    targetData.LastKnownLogoffTime = timestamp
+                end
+            end
         end
 
         ModData.add("PVByVehicleSQLID", PV.dbByVehicleSQLID)
@@ -829,18 +875,27 @@ PV.OnClientCommand = function(module, command, player, args)
             p2 = tostring(target),
             r = 120, g = 230, b = 120,
         })
-        sendServerCommand(targetObj, "ProtectVehicle", "pvAlert", {
-            text = "IGUI_PV_Transfer_Received",
-            p1 = tostring(vehicleName or "?"),
-            p2 = tostring(oldOwner),
-            r = 120, g = 230, b = 120,
-        })
+        -- Quem entregou o carro: o dono antigo, ou o staff que trocou o dono de
+        -- um veiculo alheio (ai o dono antigo nao transferiu nada).
+        local byStaff = player:getUsername() ~= oldOwner
+        local giver = byStaff and player:getUsername() or oldOwner
+        if targetObj and targetObj ~= player then
+            sendServerCommand(targetObj, "ProtectVehicle", "pvAlert", {
+                text = "IGUI_PV_Transfer_Received",
+                p1 = tostring(vehicleName or "?"),
+                p2 = tostring(giver),
+                r = 120, g = 230, b = 120,
+            })
+        end
 
         if PV.Notices and PV.Notices.record then
             pcall(PV.Notices.record, target, "IGUI_PV_Notice_TransferIn",
-                { p1 = tostring(vehicleName or "?"), p2 = tostring(oldOwner) })
-            pcall(PV.Notices.record, oldOwner, "IGUI_PV_Notice_TransferOut",
-                { p1 = tostring(vehicleName or "?"), p2 = tostring(target) })
+                { p1 = tostring(vehicleName or "?"), p2 = tostring(giver) })
+            if type(oldOwner) == "string" and oldOwner ~= "" and oldOwner ~= "__UNKNOWN__" then
+                pcall(PV.Notices.record, oldOwner,
+                    byStaff and "IGUI_PV_Notice_AdminTransferOut" or "IGUI_PV_Notice_TransferOut",
+                    { p1 = tostring(vehicleName or "?"), p2 = tostring(target) })
+            end
         end
 
     elseif command == "updateFlags" then
@@ -906,7 +961,7 @@ PV.OnClientCommand = function(module, command, player, args)
         if targetPlayer == entry.OwnerPlayerID then return end
         -- Validate: only known boolean flags
         for k, v in pairs(flags) do
-            if PV.DEFAULT_FLAGS[k] == nil or type(v) ~= "boolean" then return end
+            if (PV.DEFAULT_FLAGS[k] == nil and PV.PLAYER_ONLY_FLAGS[k] == nil) or type(v) ~= "boolean" then return end
         end
         entry.AllowList = entry.AllowList or {}
         local pFlags = entry.AllowList[targetPlayer]
@@ -964,6 +1019,8 @@ PV.OnClientCommand = function(module, command, player, args)
             PV.Log.writeGlobal("New player registered in DB: '" .. username .. "'", "INFO")
         end
         ModData.add("PVByPlayerID", PV.dbByPlayerID)
+        PV_rememberStaff(player)
+        PV.Locations.sendAll(player)
 
         -- Vencimento pode ter acontecido com ele offline: processa antes de
         -- entregar qualquer estado, senao ele veria numeros ja vencidos.
@@ -1060,9 +1117,7 @@ PV.OnClientCommand = function(module, command, player, args)
             local sqlid = PV.getVehicleID(vehicleObj)
             local entry = sqlid and PV.getVehicleDBEntry(sqlid)
             if entry then
-                local changed = PV.updateVehicleCoordinate(vehicleObj, {
-                    persistCooldownSeconds = 30,
-                })
+                local changed = PV.updateVehicleCoordinate(vehicleObj)
                 if changed then
                     PV.Log.coordSync(player, vehicleObj, sqlid, args.source or "enter_exit")
                 end
@@ -1099,6 +1154,11 @@ local function PV_PollPlayerDisconnect()
 
     if changed then
         ModData.add("PVByPlayerID", PV.dbByPlayerID)
+    end
+
+    -- Cargo dado ou tirado com o jogador ja conectado.
+    for username, _ in pairs(currentOnline) do
+        PV_rememberStaff(PV_getOnlinePlayerByUsername(username))
     end
 
     PV_onlinePlayers = currentOnline
@@ -1337,7 +1397,6 @@ local function PV_ScanLoadedClaimedVehicles()
             if sqlid and PV.getVehicleDBEntry(sqlid) then
                 local changed = PV.updateVehicleCoordinate(vehicleObj, {
                     minDistance = 4,
-                    persistCooldownSeconds = 30,
                 })
                 if changed then
                     PV.Log.coordSync(nil, vehicleObj, sqlid, "server_sweep")

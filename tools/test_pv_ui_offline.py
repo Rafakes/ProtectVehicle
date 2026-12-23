@@ -85,6 +85,8 @@ function getPlayer()
     getY = function() return 200 end,
     setHaloNote = function(self, t) table.insert(__halo, t) end,
     getInventory = function() return nil end,
+    tooDarkToRead = function() return __dark end,
+    getVehicle = function() return nil end,
   }
 end
 
@@ -196,13 +198,46 @@ function ISTextBox:new(x, y, w, h, text, default, target, onclick, num)
   return o
 end
 
+package.loaded["ISUI/Maps/ISWorldMap"] = true
+ISWorldMap = ISPanel:derive("ISWorldMap")
+__mapAllowed, __mapNeedsLight, __dark = true, false, false
+function ISWorldMap.IsAllowed() return __mapAllowed end
+function ISWorldMap.NeedsLight() return __mapNeedsLight end
+function ISWorldMap:render() end
+function ISWorldMap:close() self:setVisible(false) end
+function ISWorldMap.ShowWorldMap(num, x, y, zoom)
+  __map = ISWorldMap:new(0, 0, 1280, 720)
+  __map.cx, __map.cy = x, y
+  __map.zoom = zoom
+  local function scale() return 2 ^ (__map.zoom - 18) end
+  __map.mapAPI = {
+    worldToUIX = function(self, wx, wy) return 640 + (wx - __map.cx) * scale() end,
+    worldToUIY = function(self, wx, wy) return 360 + (wy - __map.cy) * scale() end,
+    getZoomF = function() return __map.zoom end,
+    setZoom = function(self, z) __map.zoom = z end,
+  }
+end
+function isAdmin() return false end
+function getDebug() return false end
+
+local __vehicleScripts = { ["Base.CarNormal"] = true, ["Base.PickUpVan"] = true, ["Base.SportsCar"] = true }
+function getScriptManager()
+  return { getVehicle = function(self, name) return __vehicleScripts[name] and {} or nil end }
+end
+
 ISUI3DScene = ISPanel:derive("ISUI3DScene")
 function ISUI3DScene:new(x, y, w, h)
   local o = ISPanel.new(self, x, y, w, h)
   o.view = "Right"
   o.javaObject = {
     fromLua1 = function() end,
-    fromLua2 = function(self, fn, a, b) if fn == "setVehicleScript" then __previewScript = b end end,
+    fromLua2 = function(self, fn, a, b) 
+      if fn == "setVehicleScript" then
+        -- O jogo estoura na thread de render quando o script fica nulo.
+        assert(getScriptManager():getVehicle(b), "setVehicleScript com modelo invalido: '" .. tostring(b) .. "'")
+        __previewScript = b
+      end
+    end,
   }
   return o
 end
@@ -218,8 +253,7 @@ function PV.getUIFontScale() return 1 end
 
 PV.dbByVehicleSQLID = {
   ["101"] = { CarModel = "Base.CarNormal", OwnerPlayerID = "Rafa", Nickname = "Batmovel",
-              ClaimDateTime = __ts - 7200, LastLocationX = 10500, LastLocationY = 9100,
-              LastLocationUpdateDateTime = __ts - 300,
+              ClaimDateTime = __ts - 7200,
               AllowSafehouse = true, AllowFaction = false,
               AllowList = { Joao = { AllowDrive = true }, Maria = {} } },
   ["102"] = { CarModel = "Base.PickUpVan", OwnerPlayerID = "Rafa",
@@ -227,6 +261,7 @@ PV.dbByVehicleSQLID = {
   ["103"] = { CarModel = "Base.SportsCar", OwnerPlayerID = "Outro",
               ClaimDateTime = __ts - 300, AllowList = {} },
 }
+PV.vehicleLocations = { [101] = { x = 10500, y = 9100, z = 0, t = __ts - 300 } }
 PV.dbByPlayerID = {
   Rafa  = { ["101"] = true, ["102"] = true, LastKnownLogoffTime = __ts - 3600 },
   Outro = { ["103"] = true, LastKnownLogoffTime = __ts - 86400 * 3 },
@@ -244,6 +279,8 @@ function PV.getClaimLimit() return 3 end
 function PV.getPlayerRoleName() return "User" end
 function PV.isStaffPlayer() return false end
 function PV.isSupporterPlayer() return false end
+function PV.isPlayerMetaKey(k) return k == "LastKnownLogonTime" or k == "LastKnownLogoffTime" or k == "IsStaff" end
+function PV.isStaffOwner(u) local p = PV.dbByPlayerID[u]; return p ~= nil and p.IsStaff == true end
 
 PV.notices = {
   { key = "UI_PV_Notice_Towed", p1 = "Batmovel", t = __ts - 7200, read = true },
@@ -280,6 +317,9 @@ def main():
     lua.execute('__mods = %s' % ('{ "ProtectVehicle", "RZ_UIKit" }' if with_kit else '{ "ProtectVehicle" }'))
     lua.execute('__online = {}')
     lua.execute(PRELUDE)
+    # Regras compartilhadas REAIS; o stub troca so o que depende do jogo.
+    for name in ("PV_Shared", "PV_Permissions"):
+        lua.execute((MOD / "media" / "lua" / "shared" / (name + ".lua")).read_text(encoding="utf-8"))
     lua.execute(PV_STUB)
     if not with_kit:
         # O motor do kit ja carregou o RZUI; some com ele para exercitar o
@@ -317,6 +357,19 @@ def main():
         ops.clear()
         lua.execute("__frame(%s)" % expr)
         return list(ops)
+
+    def keys_used(code):
+        """Chaves e argumentos pedidos ao getText (o texto desenhado pode vir truncado)."""
+        lua.execute("""__realGetText, __keys = getText, {}
+            getText = function(k, ...)
+                local n = { k, ... }
+                for i = 1, #n do n[i] = tostring(n[i]) end
+                table.insert(__keys, table.concat(n, "|"))
+                return __realGetText(k, ...)
+            end""")
+        lua.execute(code)
+        lua.execute("getText = __realGetText")
+        return list(lua.eval("__keys").values())
 
     def inside(op_list, expr, slack=2):
         """Nada desenhado fora da moldura da janela."""
@@ -397,6 +450,21 @@ def main():
     check(not bad, "janela do dono desenha fora da moldura: %s" % bad[:3])
     print("2) janela do dono: cartoes, selecao, abas, acessos de grupo e botoes OK")
 
+    # Previa 3D: aba de compartilhados vazia ou carro de mod removido escondem a
+    # cena; nunca mandam modelo invalido (o stub do setVehicleScript confere).
+    preview = "%s.vehiclePreview.visible" % win
+    check(lua.eval(preview) is True, "com veiculo selecionado, a previa deveria aparecer")
+    lua.execute("__oldScope = PV.getSharedScope; PV.getSharedScope = function() return nil end")
+    lua.execute("%s:setVehicleTab('shared')" % win)
+    check(lua.eval("#%s.listVehicles.items" % win) == 0, "a aba de compartilhados deveria estar vazia")
+    check(lua.eval(preview) is False, "sem veiculo compartilhado, a previa deveria sumir")
+    lua.execute("%s:setVehiclePreviewModel('ModRemovido.Carro')" % win)
+    check(lua.eval(preview) is False, "modelo inexistente deveria esconder a previa")
+    lua.execute("PV.getSharedScope = __oldScope; %s:setVehicleTab('mine')" % win)
+    lua.execute("""for i, it in ipairs(%s.listVehicles.items) do
+        if tostring(it.item) == '101' then %s.listVehicles.selected = i end end; %s:onSelectionChange()""" % (win, win, win))
+    check(lua.eval(preview) is True, "voltar para um veiculo deveria mostrar a previa de novo")
+
     # ---------- 3) painel de admin ----------
     clear_sent()
     lua.execute("PV.UI.OpenAdminManager()")
@@ -413,6 +481,71 @@ def main():
     check(lua.eval("%s.btnPermissions.enable" % adm) is True, "com selecao, Permissoes deveria habilitar")
     lua.execute("%s:btnOnClick({ internal = 'btnRebuild' })" % adm)
     check(sent("adminRebuildDB") == ["adminRebuildDB"], "Rebuild DB nao mandou o comando")
+    # Veiculo de staff aparece como "Nunca" na coluna de vencimento.
+    never = "IGUI_PV_Admin_Col_Expiry_Never"
+    check(never not in keys_used("%s:initList()" % adm), "jogador comum nao deveria mostrar Nunca")
+    lua.execute("PV.dbByPlayerID.Outro.IsStaff = true; PV.dbByPlayerID.Rafa.IsStaff = true")
+    check(keys_used("%s:initList()" % adm).count(never) == 3, "veiculo de staff deveria mostrar Nunca")
+    lua.execute("PV.dbByPlayerID.Outro.IsStaff = nil; PV.dbByPlayerID.Rafa.IsStaff = nil; %s:initList()" % adm)
+    lua.execute("%s.listData.selected = 1; %s:onSelectionChange()" % (adm, adm))
+    # Alterar dono: a lista filtra ao digitar e o pedido segue o carro escolhido.
+    clear_sent()
+    lua.execute("""
+        __oldStaff, __oldModal, __oldDb = PV.isStaffPlayer, ISModalDialog.new, PV.dbByPlayerID
+        PV.isStaffPlayer = function() return true end
+        PV.normalizeUsername = function(n) n = n:match("^%s*(.-)%s*$"); if n ~= "" then return n end end
+        ModData = { request = function(k) __requested = k end }
+        PV.dbByPlayerID = { Outro = {}, Mariana = {}, ana = {}, Ana = {}, Bruno = {}, __UNKNOWN__ = {} }
+        local on = { "Zeca", "Mariana" }
+        function getOnlinePlayers()
+            return { size = function() return #on end,
+                     get = function(self, i) return { getUsername = function() return on[i + 1] end } end }
+        end
+        ISModalDialog.new = function(self, x, y, w, h, text, yesno, target, fn, num, p)
+            __dlg = { target = target, fn = fn }
+            return __oldModal(self, x, y, w, h, text, yesno, target, fn, num, p)
+        end
+        function __names()
+            local out = {}
+            for _, i in ipairs(PV.UI.PlayerPickerInstance.list.items) do out[#out + 1] = i.item.name end
+            return table.concat(out, ",")
+        end
+    """)
+    pick = "PV.UI.PlayerPickerInstance"
+    lua.execute("__want = %s.listData.items[1].item.sqlid" % adm)
+    lua.execute("%s:btnOnClick(%s.btnChangeOwner)" % (adm, adm))
+    check(lua.eval("__names()") == "Mariana,Zeca,Ana,ana,Bruno", "lista do seletor errada: %s" % lua.eval("__names()"))
+    check(lua.eval("__requested") == "PVByPlayerID", "o seletor deveria pedir a lista atual ao servidor")
+    check(lua.eval("%s.btnOk.enable" % pick) is False, "sem escolha, OK fica desabilitado")
+    pick_ops = frame(pick)
+    bad = inside(pick_ops, pick)
+    check(not bad, "seletor desenha fora da moldura: %s" % bad[:3])
+    K.rasterize(pick_ops, "pv_picker%s.png" % ("" if with_kit else "_sem_kit"), outdir,
+                crop=(lua.eval(pick + ".x") - 4, lua.eval(pick + ".y") - 4,
+                      lua.eval("%s.x + %s.width" % (pick, pick)) + 4, lua.eval("%s.y + %s.height" % (pick, pick)) + 4))
+    lua.execute("%s.entry:type('AN')" % pick)
+    check(lua.eval("__names()") == "Mariana,Ana,ana", "o filtro do seletor errou: %s" % lua.eval("__names()"))
+    check(lua.eval("%s:selectedName()" % pick) is None, "com varios resultados nao pode escolher sozinho")
+    lua.execute("%s.entry:type('ana')" % pick)
+    check(lua.eval("%s:selectedName()" % pick) == "ana", "o nome exato deveria vencer a diferenca de maiuscula")
+    lua.execute("%s.entry:type('xyz')" % pick)
+    check(lua.eval("%s.btnOk.enable" % pick) is False, "nome inexistente nao pode ser confirmado")
+    lua.execute("%s.entry:type('bru')" % pick)
+    check(lua.eval("%s.btnOk.enable" % pick) is True, "resultado unico deveria ficar escolhido")
+    lua.execute("%s:reloadPlayers()" % pick)
+    check(lua.eval("%s:selectedName()" % pick) == "Bruno", "recarregar perdeu a escolha")
+    lua.execute("%s.listData.selected = 2" % adm)
+    lua.execute("%s.entry.onCommandEntered(%s.entry)" % (pick, pick))
+    check(lua.eval(pick) is None, "o seletor deveria fechar ao confirmar")
+    lua.execute('__dlg.fn(__dlg.target, { internal = "NO" })')
+    check(sent("transferOwner") == [], "recusar a confirmacao nao pode trocar o dono")
+    lua.execute('__dlg.fn(__dlg.target, { internal = "YES" })')
+    check(sent("transferOwner") == ["transferOwner"], "Alterar dono nao mandou o comando")
+    check(lua.eval("__sent[#__sent].args.sqlid == __want and __sent[#__sent].args.targetPlayer == 'Bruno'"),
+          "Alterar dono mandou o carro ou o jogador errado")
+    lua.execute("""PV.isStaffPlayer, ISModalDialog.new, PV.dbByPlayerID = __oldStaff, __oldModal, __oldDb
+        PV.normalizeUsername, getOnlinePlayers = nil, nil""")
+    lua.execute("%s.listData.selected = 1" % adm)
     clear_sent()
     lua.execute("%s:onConfirmUnclaim({ internal = 'YES' })" % adm)
     check(sent("unclaim") == ["unclaim"], "confirmar o unclaim de admin nao mandou o comando")
@@ -423,6 +556,93 @@ def main():
     bad = inside(adm_ops, adm)
     check(not bad, "painel de admin desenha fora da moldura: %s" % bad[:3])
     print("3) painel de admin: lista, filtro, acoes e Rebuild OK")
+
+    # ---------- 3b) ver no mapa ----------
+    lua.execute("""
+        function __pick(sqlid)
+            local w = PV.UI.UserInstance
+            for i, it in ipairs(w.listVehicles.items) do
+                if it.item == sqlid then w.listVehicles.selected = i end
+            end
+            w:onSelectionChange()
+        end
+        __pick("102")
+    """)
+    check(lua.eval("%s.btnMap.enable" % win) is False, "veiculo sem posicao nao pode ir ao mapa")
+    check(lua.eval("%s.btnMap.tooltip" % win) == "UI_PV_Map_NoPosition", "a dica deveria dizer o motivo")
+    lua.execute("__pick('101'); __mapNeedsLight, __dark = true, true; %s:onMapClick()" % win)
+    check(lua.eval("__map") is None, "no escuro, com mapa que precisa de luz, nao pode abrir")
+    lua.execute("__dark = false; %s:onMapClick()" % win)
+    check(lua.eval("__map ~= nil and __map.cx == 10500 and __map.cy == 9100"), "o mapa nao centrou no veiculo")
+    marker = frame("__map")
+    check(any(op[0] == "text" and "Batmovel" in str(op[1]) for op in marker), "o marcador nao mostrou o nome")
+    lua.execute("PV.vehicleLocations[101].x = 10600")
+    moved = frame("__map")
+    check([o[2] for o in moved if o[0] == "text"][0] - [o[2] for o in marker if o[0] == "text"][0] == 100,
+          "o marcador deveria acompanhar a posicao nova")
+    lua.execute("PV.vehicleLocations[101].x = 10500; __map:close(); __map:setVisible(true)")
+    check(not any(o[0] == "text" for o in frame("__map")), "fechar o mapa deveria tirar o marcador")
+    lua.execute("""__map = nil
+        for i, it in ipairs(PV.UI.AdminInstance.listData.items) do
+            if it.item.sqlid == "101" then PV.UI.AdminInstance.listData.selected = i end
+        end
+        PV.UI.AdminInstance:onSelectionChange()
+        PV.UI.AdminInstance:btnOnClick(PV.UI.AdminInstance.btnMap)""")
+    check(lua.eval("__map ~= nil and __map.cx == 10500"), "o botao do admin nao abriu o mapa")
+    lua.execute("__map:close(); __mapAllowed = false; __pick('101')")
+    check(lua.eval("%s.btnMap.enable" % win) is False, "com o mapa proibido, o botao fica desabilitado")
+    lua.execute("__mapAllowed = true; __pick('101')")
+    # todos no mapa: afasta ate caber, junta os vizinhos e nao mostra carro alheio
+    lua.execute("""
+        PV.vehicleLocations[102] = { x = 14500, y = 9100, z = 0, t = __ts }
+        PV.vehicleLocations[103] = { x = 10500, y = 9100, z = 0, t = __ts }
+    """)
+    lua.execute("%s:onMapAllClick()" % win)
+    check(lua.eval("__map.cx == 12500"), "todos no mapa deveria centrar entre os carros")
+    frame("__map")
+    labels = [o for o in frame("__map") if o[0] == "text"]
+    check(len(labels) == 2, "deveriam ser 2 carros no mapa: %s" % labels)
+    check(all(0 <= o[2] <= 1280 for o in labels), "o zoom nao fez os dois carros caberem: %s" % labels)
+    lua.execute("PV.vehicleLocations[102].x = 10501; %s:onMapAllClick()" % win)
+    frame("__map")
+    ops_near = frame("__map")
+    check(len([o for o in ops_near if o[0] == "text"]) == 2 and len([o for o in ops_near if o[0] == "tex" and "steering" in str(o[1])]) <= 1,
+          "carros juntos deveriam dividir o marcador")
+    lua.execute("__map:close(); PV.vehicleLocations[102] = nil; PV.vehicleLocations[103] = nil")
+    print("3b) ver no mapa: marcador, luz, mapa proibido e painel de admin OK")
+
+    # ---------- 3c) compartilhados comigo ----------
+    lua.execute("""
+        PV.dbByVehicleSQLID["103"].AllowList = { Rafa = { AllowDrive = true } }
+        PV.UI.UserInstance.vehicleTabs:setActive("shared")
+    """)
+    check(lua.eval("#%s.listVehicles.items" % win) == 1, "so o carro do Outro esta compartilhado")
+    lua.execute("__pick('103')")
+    check(lua.eval("#%s.listShared.items" % win) == 1, "so dirigir foi liberado")
+    check(lua.eval("%s.info.owner" % win) == "Outro", "o dono nao apareceu")
+    check(lua.eval("%s.info.location" % win) == "UI_PV_Shared_LocationHidden", "posicao nao liberada deveria aparecer como tal")
+    check(lua.eval("%s.btnMap.tooltip" % win) == "UI_PV_Map_NotShared", "a dica do mapa deveria dizer que o dono nao liberou")
+    for b in ("btnUnclaim", "btnTransfer", "btnRename", "btnPublicPerms", "btnPlayerPerms", "btnRemovePlayer"):
+        check(lua.eval("%s.%s.enable" % (win, b)) is False, "%s nao vale em carro alheio" % b)
+    check(lua.eval("%s.allowPanelPlayers.visible" % win) is False, "os liberados do dono nao deveriam aparecer")
+    shared_ops = frame(win)
+    check(not inside(shared_ops, win), "aba de compartilhados desenha fora da moldura")
+    K.rasterize(shared_ops, "pv_shared%s.png" % ("" if with_kit else "_sem_kit"), outdir,
+                crop=tuple(lua.eval(e) for e in (win + ".x - 4", win + ".y - 4", "%s.x + %s.width + 4" % (win, win),
+                                                 "%s.y + %s.height + 4" % (win, win))))
+    lua.execute("""
+        PV.dbByVehicleSQLID["103"].AllowList.Rafa.AllowSeeLocation = true
+        PV.vehicleLocations[103] = { x = 1, y = 2, z = 0, t = __ts }
+        __pick("103")
+    """)
+    check(lua.eval("%s.btnMap.enable" % win) is True, "com a posicao liberada, o mapa deveria habilitar")
+    check(lua.eval("#PV.UI.LocatedVehicles()") == 2, "o compartilhado com posicao entra em Todos no mapa")
+    lua.execute("""
+        PV.dbByVehicleSQLID["103"].AllowList = {}; PV.vehicleLocations[103] = nil
+        PV.UI.UserInstance.vehicleTabs:setActive("mine"); __pick("101")
+    """)
+    check(lua.eval("%s.btnUnclaim.enable" % win) is True, "voltar para Meus deveria devolver as acoes")
+    print("3c) compartilhados: lista, permissoes, posicao liberada ou nao OK")
 
     # ---------- 4) permissoes ----------
     clear_sent()
@@ -438,6 +658,7 @@ def main():
     clear_sent()
 
     lua.execute("__perm2 = PV.UI.OpenPermissionPanel('101', 'Joao')")
+    check(lua.eval("#__perm2.listFlags.items") == 15, "por jogador existe tambem Ver no Mapa")
     perm_ops = frame("__perm2")
     check(len(perm_ops) > 30, "o painel de permissoes quase nao desenhou nada")
     bad = inside(perm_ops, "__perm2")
@@ -483,6 +704,14 @@ def main():
           "a manchete do limite de slots nao foi desenhada")
     bad = inside(sl_ops, sl)
     check(not bad, "janela de slots desenha fora da moldura: %s" % bad[:3])
+    common = keys_used("__frame(%s)" % sl)
+    lua.execute("__oldStaff = PV.isStaffPlayer; PV.isStaffPlayer = function() return true end")
+    staff = keys_used("__frame(%s)" % sl)
+    lua.execute("PV.isStaffPlayer = __oldStaff")
+    check("UI_PV_Slots_InactiveTitle" in common and "UI_PV_Slots_InactiveTitle" not in staff,
+          "o aviso de inatividade e so para quem nao e staff")
+    check("UI_PV_User_ClaimLimitUnlimited" in staff and "UI_PV_User_ClaimLimitUnlimited" not in common,
+          "so staff ve o limite como ilimitado")
     print("6) slots: limite, pacotes, auto-renovar e atualizar OK")
 
     # ---------- 7) previas ----------

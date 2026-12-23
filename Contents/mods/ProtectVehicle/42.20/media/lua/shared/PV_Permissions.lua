@@ -27,6 +27,12 @@ PV.DEFAULT_FLAGS = {
     AllowViewMechanics    = false,   -- Permite ver o painel de mecânica do veículo
 }
 
+-- So valem por jogador (AllowList). Fora do DEFAULT_FLAGS de proposito: assim o
+-- validateFlags recusa o pedido de torna-las publicas.
+PV.PLAYER_ONLY_FLAGS = {
+    AllowSeeLocation      = false,   -- Ver a posicao do veiculo no mapa
+}
+
 -- ============================================================
 -- Check if player can perform a specific action on a vehicle.
 -- Full access comes from owner/admin/group rules.

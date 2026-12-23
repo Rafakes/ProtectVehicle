@@ -51,10 +51,6 @@ local function normalizeVehicleEntry(sqlid, entry)
     if entry.AllowFactionRV == nil then
         entry.AllowFactionRV = false
     end
-    if entry.LastLocationZ == nil then
-        entry.LastLocationZ = 0
-    end
-
     local v = tonumber(entry.PV_Version) or 1
     if v < 3 then v = 3 end
     entry.PV_Version = v
@@ -233,12 +229,25 @@ function PV.rebuildDB()
                 if PV.dbByPlayerID and PV.dbByPlayerID[owner] then
                     newPlayerDB[owner].LastKnownLogonTime = PV.dbByPlayerID[owner].LastKnownLogonTime or getTimestamp()
                     newPlayerDB[owner].LastKnownLogoffTime = PV.dbByPlayerID[owner].LastKnownLogoffTime or getTimestamp()
+                    newPlayerDB[owner].IsStaff = PV.dbByPlayerID[owner].IsStaff
                 else
                     newPlayerDB[owner].LastKnownLogonTime = getTimestamp()
                     newPlayerDB[owner].LastKnownLogoffTime = getTimestamp()
                 end
             end
             newPlayerDB[owner][sqlid] = true
+        end
+    end
+
+    -- Quem nao tem veiculo continua conhecido: a troca de dono feita por staff
+    -- usa este registro para aceitar um jogador offline.
+    for username, entry in pairs(PV.dbByPlayerID or {}) do
+        if not newPlayerDB[username] and type(entry) == "table" then
+            newPlayerDB[username] = {
+                LastKnownLogonTime  = entry.LastKnownLogonTime or getTimestamp(),
+                LastKnownLogoffTime = entry.LastKnownLogoffTime or getTimestamp(),
+                IsStaff             = entry.IsStaff,
+            }
         end
     end
 

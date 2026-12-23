@@ -33,6 +33,15 @@ assinar nada a mais - ver **Interface** abaixo.
 - **Permissoes de um veiculo**: botao direito no veiculo, ou pelo painel do dono.
 - **Avisos dos meus veiculos**: botao **Avisos** no pe da lista de veiculos,
   no painel do dono. O rotulo mostra quantos avisos ainda nao foram lidos.
+- **Compartilhados**: aba ao lado de "Meus", no painel do dono. Lista os carros
+  de outros jogadores liberados para voce (por nome, faccao ou safehouse) e o que
+  voce pode fazer em cada um. Permissao publica nao conta como compartilhamento.
+- **Todos no mapa**: abre o mapa com todos os seus carros, e os compartilhados
+  cuja posicao o dono liberou. Carros juntos dividem o mesmo marcador.
+- **Ver no mapa**: no painel do dono e no de admin, abre o mapa do jogo na
+  ultima posicao conhecida do veiculo, com um marcador, o nome e ha quanto tempo
+  a posicao foi registrada. O marcador some ao fechar o mapa. Respeita as opcoes
+  do servidor de mapa permitido e de mapa que precisa de luz.
 - **Slots de protecao**: botao **Slots**, ao lado de Avisos. Mostra os limites
   e, se o servidor permitir, o aluguel de slots extras.
 
@@ -200,6 +209,32 @@ nome do carro e do destinatario na tela. Regras, todas conferidas no servidor:
 
 A troca vai para o log do veiculo e aparece no console.
 
+### Alterar o dono (staff)
+
+Staff troca o dono de qualquer veiculo protegido pelo botao **Alterar dono** do
+painel de admin, ou pelo botao direito no veiculo. Diferencas para a
+transferencia comum:
+
+- o nome e escolhido numa lista que filtra enquanto se digita, com quem ja
+  entrou no servidor (online primeiro);
+- o novo dono pode estar **offline**, desde que ja tenha entrado no servidor;
+- o limite de veiculos do novo dono nao e conferido. Se ele aluga slots, o
+  excesso entra na carencia normal de slots;
+- o dono antigo recebe um aviso de que foi a staff que transferiu.
+
+### Veiculos de staff
+
+Staff (os mesmos cargos da secao abaixo) protege sem limite de veiculos, e a
+protecao dos veiculos dela **nao expira** por inatividade nem pela carencia de
+slots. Veiculo destruido continua sendo liberado.
+
+O cargo so pode ser lido com o jogador online, entao o servidor grava no logon
+(e a cada minuto de jogo) quem e staff. Consequencias:
+
+- depois de atualizar o mod, cada staff precisa **entrar uma vez** para os
+  veiculos dele ficarem isentos;
+- quem perde o cargo offline continua isento ate entrar de novo.
+
 ## Como a permissao e resolvida
 
 A ordem abaixo e a que `PV.checkPermission` e `PV.canPerformAction` seguem
@@ -260,13 +295,31 @@ Sobre a caixa de avisos, vale saber o que e confiavel e o que nao e:
 Ou seja: "nenhum aviso" nao significa "ninguem mexeu".
 
 Os avisos ficam no ModData global `PVNotices`. Um cliente modificado consegue
-pedir qualquer ModData global, inclusive esse - o que ja valia para
-`PVByVehicleSQLID`, que expoe dono e ultima coordenada conhecida de todos os
-veiculos protegidos. O cliente normal recebe somente a propria lista.
+pedir qualquer ModData global, inclusive esse e o `PVByVehicleSQLID`, que expoe
+dono e permissoes (nao a posicao, ver abaixo). O cliente normal recebe somente a propria lista.
+
+### Posicao dos veiculos
+
+O `PVByVehicleSQLID` leva dono e permissoes, que o cliente precisa para bloquear
+as acoes, mas **nao** leva posicao. Ela fica em dois arquivos do servidor, usados
+em revezamento (`PVLocations_<mundo>_1.txt` e `_2.txt`, na mesma pasta base dos
+logs), e so e enviada a:
+
+- dono do veiculo;
+- staff;
+- jogador da lista de permitidos com **Permitir Ver no Mapa** ligado. A permissao
+  vem desligada, e por jogador e nao pode ser publica. Acesso por faccao ou
+  safehouse nao inclui a posicao.
+
+Na primeira vez que o servidor sobe com esta versao, as posicoes saem do ModData
+para o arquivo; elas so sao apagadas do ModData depois de o arquivo ser relido
+com sucesso. Quem perde o acesso deixa de receber, mas pode lembrar do que ja viu.
+Backup do servidor: inclua esses arquivos. Sem eles, a posicao volta a ser
+conhecida quando a area do carro for carregada.
 
 ## Logs
 
-Escritos em `Zomboid/Lua/ProtectVehicle/<AAAA-MM-DD>/` no servidor:
+Escritos em `Zomboid/mod_storage/protectvehicle/ProtectVehicle/<AAAA-MM-DD>/` (antes da B42.23: `Zomboid/Lua/ProtectVehicle/...`) no servidor:
 
 - `global.log` - claims, unclaims, timeouts, acoes de admin, erros.
 - `VEH_<sqlid>.log` - eventos de um veiculo (ligado por `EnablePerVehicleLogs`).
@@ -284,7 +337,7 @@ chave propria `EnableCoordSyncLogs` e nunca vai para o console.
 | `MaxVehicle` | int 1..999 | 3 | Maximo de veiculos protegidos por jogador. |
 | `SupporterRoleNames` | string | `Apoiador` | Roles do servidor que usam o limite de apoiador (separados por virgula). |
 | `MaxVehicleSupporter` | int 1..999 | 6 | Limite para quem tem uma dessas roles. |
-| `ClaimTimeoutHours` | int 0..99999 | 240 | Horas desde o ultimo logout antes do claim expirar. 0 desliga. |
+| `ClaimTimeoutHours` | int 0..99999 | 240 | Horas desde o ultimo logout antes do claim expirar. 0 desliga. Nao vale para staff. |
 | `AllowFaction` | bool | true | Permite liberar o veiculo para a faccao do dono. |
 | `AllowSafehouse` | bool | true | Permite liberar o veiculo para o safehouse do dono. |
 | `TrunkParts` | string | `TrunkDoor;DoorRear;...` | Nomes de peca tratados como porta-malas/container. |
@@ -292,7 +345,7 @@ chave propria `EnableCoordSyncLogs` e nunca vai para o console.
 | `MaxRequestsPer10s` | int 1..100 | 10 | Limite de rajada por 10 segundos. |
 | `AdminTeleportEnabled` | bool | true | Libera o teleporte de/para veiculo no painel de admin. |
 | `EnablePerVehicleLogs` | bool | true | Gera `VEH_<sqlid>.log` por veiculo. |
-| `RequireVehicleDocumentForClaim` | bool | false | Exige o item de documento para proteger. |
+| `RequireVehicleDocumentForClaim` | bool | false | Exige o item de documento para proteger. Staff fica isenta. |
 | `VehicleDocumentItemType` | string | `Base.VehicleDocument` | Tipo do item exigido. |
 | `ConsumeVehicleDocumentOnClaim` | bool | false | Consome o documento ao proteger. |
 | `ReturnDocumentOnUnclaim` | bool | true | Devolve o documento consumido no unclaim manual do dono. |
@@ -320,7 +373,7 @@ chave propria `EnableCoordSyncLogs` e nunca vai para o console.
 | Opcao | Tipo | Padrao | Para que serve |
 | --- | --- | --- | --- |
 | `RequireConversionDocument` | bool | false | Exige Titulo em branco no inventario para converter o veiculo. |
-| `RequireKeyForConversion` | bool | false | Exige chave valida no veiculo para converter. |
+| `RequireKeyForConversion` | bool | false | Exige chave valida no veiculo para converter. Trailers (sem motor/ignicao) ficam isentos. |
 | `AllowHotwiredForConversion` | bool | true | Com a regra de chave ativa, aceita veiculo com hotwire. |
 | `MaxVehicleDocuments` | int 0..99 | 0 | Maximo de Titulos por jogador. 0 = ilimitado. |
 | `DocumentValidityHours` | int 0..99999 | 0 | Validade do Titulo apos a conversao. 0 = nunca expira. |
@@ -351,13 +404,16 @@ Contents/mods/ProtectVehicle/42.20/media/
     PV_DocumentSystem.lua      documento/titulo no cliente
     UI/PV_UIStyle.lua          estilo: tokens, cartao, botao, abas, moldura
     UI/PV_UIShared.lua         distancia, direcao, idade da coordenada, corte
+    UI/PV_VehicleMap.lua       marcador do veiculo no mapa do jogo
     UI/PV_UserManagerMain.lua  painel do dono
     UI/PV_AdminManagerMain.lua painel de admin
     UI/PV_PermissionPanel.lua  permissoes de um veiculo
     UI/PV_NoticesWindow.lua    caixa de avisos
+    UI/PV_PlayerPicker.lua     seletor de jogador com filtro
     UI/PV_SlotsWindow.lua      slots de protecao
   lua/server/
     PV_Server.lua              claim, unclaim, timeout, sweep, alertas
+    PV_Locations.lua           posicao dos veiculos: arquivo e quem pode ver
     PV_Notices.lua             caixa de avisos do dono
     PV_ClaimSlots.lua          aluguel de slots, vencimento e carencia
     PV_DocumentSystem.lua      documento/titulo no servidor
